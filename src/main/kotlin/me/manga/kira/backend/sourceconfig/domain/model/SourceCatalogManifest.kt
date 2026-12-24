@@ -1,5 +1,7 @@
 package me.manga.kira.backend.sourceconfig.domain.model
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /** Exact schema-v1 wire model for the lightweight signed source catalog. */
@@ -25,5 +27,6 @@ data class SourceCatalogEntry(
     val sourceSignature: String,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class RemovedSourceEntry(val api: String, val lifecycle: String = "removed")
+data class RemovedSourceEntry(val api: String, @EncodeDefault(EncodeDefault.Mode.ALWAYS) val lifecycle: String = "removed")

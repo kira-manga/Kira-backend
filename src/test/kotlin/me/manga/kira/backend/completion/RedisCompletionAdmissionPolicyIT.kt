@@ -224,7 +224,7 @@ class RedisCompletionAdmissionPolicyIT : CompletionAdmissionPolicyContract() {
                 "short-expiry" -> template.expireAt(key, Instant.ofEpochMilli(expiry(key) - 1))
 
                 "future-score" -> {
-                    val score = now() + 30_000
+                    val score = now() + 65_000
                     template.opsForZSet().add(key, ledger(key).keys.single(), score.toDouble())
                     template.expireAt(key, Instant.ofEpochMilli(score + DAY + 1))
                 }
@@ -234,6 +234,34 @@ class RedisCompletionAdmissionPolicyIT : CompletionAdmissionPolicyContract() {
             assertEquals("COMPLETION_COORDINATION_UNAVAILABLE", failure.code)
             assertEquals(5L, failure.retryAfterSeconds)
             assertEquals(before, snapshot())
+        }
+    }
+
+    @Test
+    fun `bounded backward wall-clock step clamps rate timestamps without failing closed`() {
+        fixture(properties(user = 2, global = 3, daily = 3)).use { test ->
+            test.first.acquire(USER).close()
+            val skewedScore = now() + 5_000
+            keys().take(3).forEach { key ->
+                val member = ledger(key).keys.single()
+                template.opsForZSet().add(key, member, skewedScore.toDouble())
+                template.expireAt(key, Instant.ofEpochMilli(skewedScore + window(key) + 1))
+            }
+
+            test.second.acquire(USER).close()
+            val events = ledger(keys()[0])
+            assertEquals(2, events.size)
+            assertTrue(events.values.all { it == skewedScore }, "clamped admission must keep shared monotonic timestamps")
+            assertEquals(events, ledger(keys()[1]))
+            assertEquals(events, ledger(keys()[2]))
+            keys().take(3).forEach { key ->
+                assertEquals(skewedScore + window(key) + 1, expiry(key))
+            }
+
+            val beforeDenied = snapshot()
+            val denied = assertThrows<TooManyRequestsException> { test.first.acquire(USER) }
+            assertEquals("COMPLETION_USER_RATE_LIMIT", denied.code)
+            assertEquals(beforeDenied, snapshot())
         }
     }
 

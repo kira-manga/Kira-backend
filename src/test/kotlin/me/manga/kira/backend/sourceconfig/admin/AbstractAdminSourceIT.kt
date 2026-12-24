@@ -3,6 +3,7 @@ package me.manga.kira.backend.sourceconfig.admin
 import com.fasterxml.jackson.databind.ObjectMapper
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import me.manga.kira.backend.security.AdminStepUpService
 import me.manga.kira.backend.security.JwtService
 import me.manga.kira.backend.sourceconfig.HeaderFilterSafetyFixtures
 import me.manga.kira.backend.sourceconfig.InitialSourceCatalogFixtures
@@ -126,13 +127,14 @@ abstract class AbstractAdminSourceIT : AbstractIntegrationTest() {
         }
 
     /** `POST /admin/sources/import-bundled` with a raw document body (PLAN §4.3 / §12.2). */
-    protected fun importBundled(json: String): ResultActionsDsl = mockMvc.post("/api/v1/admin/sources/import-bundled") {
+    protected fun importBundled(json: String, proof: String? = issueStepUp()): ResultActionsDsl = mockMvc.post("/api/v1/admin/sources/import-bundled") {
         header("Authorization", "Bearer $adminToken")
+        if (proof != null) header(AdminStepUpService.HEADER, proof)
         contentType = MediaType.APPLICATION_JSON
         content = json
     }
 
-    protected fun importBundled(document: SourceConfigDocument): ResultActionsDsl = importBundled(toJson(document))
+    protected fun importBundled(document: SourceConfigDocument, proof: String? = issueStepUp()): ResultActionsDsl = importBundled(toJson(document), proof)
 
     protected fun createSource(model: SourceConfig): ResultActionsDsl = createSourceRaw(toJson(model))
 
@@ -150,28 +152,29 @@ abstract class AbstractAdminSourceIT : AbstractIntegrationTest() {
         content = json
     }
 
-    protected fun publish(api: String, number: Int): ResultActionsDsl = adminPost("/api/v1/admin/sources/$api/revisions/$number/publish")
+    protected fun publish(api: String, number: Int, proof: String? = issueStepUp()): ResultActionsDsl =
+        adminPost("/api/v1/admin/sources/$api/revisions/$number/publish", proof)
 
-    protected fun disable(api: String): ResultActionsDsl = adminPost("/api/v1/admin/sources/$api/disable")
+    protected fun disable(api: String, proof: String? = issueStepUp()): ResultActionsDsl = adminPost("/api/v1/admin/sources/$api/disable", proof)
 
-    protected fun enable(api: String): ResultActionsDsl = adminPost("/api/v1/admin/sources/$api/enable")
+    protected fun enable(api: String, proof: String? = issueStepUp()): ResultActionsDsl = adminPost("/api/v1/admin/sources/$api/enable", proof)
 
     protected fun setOperationalMode(api: String, mode: String, proof: String?): ResultActionsDsl = mockMvc.put(
         "/api/v1/admin/sources/$api/operational-mode",
     ) {
         header("Authorization", "Bearer $adminToken")
-        if (proof != null) header("X-Kira-Admin-Step-Up", proof)
+        if (proof != null) header(AdminStepUpService.HEADER, proof)
         contentType = MediaType.APPLICATION_JSON
         content = objectMapper.writeValueAsString(mapOf("mode" to mode))
     }
 
-    protected fun retire(api: String): ResultActionsDsl = adminPost("/api/v1/admin/sources/$api/retire")
+    protected fun retire(api: String, proof: String? = issueStepUp()): ResultActionsDsl = adminPost("/api/v1/admin/sources/$api/retire", proof)
 
-    protected fun remove(api: String, confirm: String = api): ResultActionsDsl =
-        adminPostJson("/api/v1/admin/sources/$api/remove", """{"confirm":"$confirm"}""")
+    protected fun remove(api: String, confirm: String = api, proof: String? = issueStepUp()): ResultActionsDsl =
+        adminPostJson("/api/v1/admin/sources/$api/remove", """{"confirm":"$confirm"}""", proof)
 
-    protected fun rollback(api: String, toRevision: Int): ResultActionsDsl =
-        adminPostJson("/api/v1/admin/sources/$api/rollback", """{"toRevision":$toRevision}""")
+    protected fun rollback(api: String, toRevision: Int, proof: String? = issueStepUp()): ResultActionsDsl =
+        adminPostJson("/api/v1/admin/sources/$api/rollback", """{"toRevision":$toRevision}""", proof)
 
     protected fun issueStepUp(): String {
         val response =
@@ -324,10 +327,14 @@ abstract class AbstractAdminSourceIT : AbstractIntegrationTest() {
         val publishedPointers: Map<String, UUID>,
     )
 
-    private fun adminPost(path: String): ResultActionsDsl = mockMvc.post(path) { header("Authorization", "Bearer $adminToken") }
-
-    private fun adminPostJson(path: String, json: String): ResultActionsDsl = mockMvc.post(path) {
+    private fun adminPost(path: String, proof: String? = null): ResultActionsDsl = mockMvc.post(path) {
         header("Authorization", "Bearer $adminToken")
+        if (proof != null) header(AdminStepUpService.HEADER, proof)
+    }
+
+    private fun adminPostJson(path: String, json: String, proof: String? = null): ResultActionsDsl = mockMvc.post(path) {
+        header("Authorization", "Bearer $adminToken")
+        if (proof != null) header(AdminStepUpService.HEADER, proof)
         contentType = MediaType.APPLICATION_JSON
         content = json
     }

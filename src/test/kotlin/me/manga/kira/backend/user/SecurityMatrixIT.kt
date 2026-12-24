@@ -1,5 +1,6 @@
 package me.manga.kira.backend.user
 
+import me.manga.kira.backend.security.AdminStepUpService
 import me.manga.kira.backend.security.JwtService
 import me.manga.kira.backend.sourceconfig.InitialSourceCatalogFixtures
 import me.manga.kira.backend.sourceconfig.application.GenericV2CutoverService
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.http.MediaType
+import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.post
@@ -41,11 +43,17 @@ constructor(
     private val users: UserRepository,
     private val jwtService: JwtService,
     private val initialCatalog: GenericV2CutoverService,
+    private val stepUp: AdminStepUpService,
+    private val passwordEncoder: PasswordEncoder,
 ) : AbstractIntegrationTest() {
 
-    private fun createUser(email: String, role: Role): User = users.create(email, "{bcrypt}\$2a\$10\$notarealhashjustforfilterchaintests..", role)
+    private val encodedPassword: String by lazy { checkNotNull(passwordEncoder.encode(TEST_PASSWORD)) }
+
+    private fun createUser(email: String, role: Role): User = users.create(email, encodedPassword, role)
 
     private fun token(user: User): String = jwtService.issue(user).value
+
+    private fun stepUpProof(admin: User): String = stepUp.issue(admin.id, TEST_PASSWORD, "127.0.0.1").token
 
     @Test
     fun `anonymous can reach the public read surface (permitted through security)`() {
@@ -79,6 +87,7 @@ constructor(
         mockMvc
             .post("/api/v1/admin/sources/MatrixSrc/revisions/1/publish") {
                 header("Authorization", "Bearer $adminToken")
+                header(AdminStepUpService.HEADER, stepUpProof(admin))
             }.andExpect { status { isOk() } }
 
         // Anonymous (no token) now reads the published document + sources through permitAll.
@@ -168,6 +177,7 @@ constructor(
         mockMvc
             .post("/api/v1/admin/sources/import-bundled") {
                 header("Authorization", "Bearer $adminToken")
+                header(AdminStepUpService.HEADER, stepUpProof(admin))
                 contentType = MediaType.APPLICATION_JSON
                 content = """{"schemaVersion":1,"sources":[]}"""
             }.andExpect { status { isOk() } }
@@ -201,9 +211,11 @@ constructor(
 
     @Test
     fun `every admin route admits an ADMIN token (never 401 or 403)`() {
-        val adminToken = token(createUser("matrix-sweep-admin@example.com", Role.ADMIN))
+        val admin = createUser("matrix-sweep-admin@example.com", Role.ADMIN)
+        val adminToken = token(admin)
         ADMIN_ROUTES.forEach { (method, path) ->
-            val status = statusOf(method, path, adminToken)
+            val proof = if (method == "POST") stepUpProof(admin) else null
+            val status = statusOf(method, path, adminToken, proof)
             assertTrue(status != 401 && status != 403, "ADMIN $method $path was $status (authorization must pass)")
         }
     }
@@ -292,7 +304,7 @@ constructor(
     }
 
     /** Issue a request and return only the HTTP status — the sweep asserts authorization, not bodies. */
-    private fun statusOf(method: String, path: String, token: String?): Int {
+    private fun statusOf(method: String, path: String, token: String?, stepUpProof: String? = null): Int {
         val builder =
             when (method) {
                 "GET" -> MockMvcRequestBuilders.get(path)
@@ -300,10 +312,13 @@ constructor(
                 else -> error("unsupported method $method")
             }
         token?.let { builder.header("Authorization", "Bearer $it") }
+        stepUpProof?.let { builder.header(AdminStepUpService.HEADER, it) }
         return mockMvc.perform(builder).andReturn().response.status
     }
 
     private companion object {
+        const val TEST_PASSWORD = "security-matrix-test-password"
+
         /** A syntactically-valid but non-existent id for `{id}` path variables (UUID-typed). */
         val RANDOM_ID: String = UUID.randomUUID().toString()
 

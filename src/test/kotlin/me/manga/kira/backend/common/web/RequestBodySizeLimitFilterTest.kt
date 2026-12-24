@@ -199,6 +199,105 @@ class RequestBodySizeLimitFilterTest {
         assertTrue(invoked)
     }
 
+    @Test
+    fun `source preview admits up to 3 MiB and rejects larger bodies`() {
+        val accepted = ByteArray(RequestBodySizeLimitFilter.MAX_SOURCE_PREVIEW_BODY_BYTES) { (it % 256).toByte() }
+        val request = MockHttpServletRequest("POST", RequestBodySizeLimitFilter.SOURCE_PREVIEW_PATH).apply { setContent(accepted) }
+        val response = MockHttpServletResponse()
+        var replayed = ByteArray(0)
+
+        filter.doFilter(
+            request,
+            response,
+            FilterChain { wrapped, _ -> replayed = (wrapped as HttpServletRequest).inputStream.readAllBytes() },
+        )
+
+        assertEquals(200, response.status)
+        assertArrayEquals(accepted, replayed)
+
+        val oversized =
+            MockHttpServletRequest("POST", RequestBodySizeLimitFilter.SOURCE_PREVIEW_PATH).apply {
+                setContent(ByteArray(RequestBodySizeLimitFilter.MAX_SOURCE_PREVIEW_BODY_BYTES + 1))
+            }
+        val rejected = MockHttpServletResponse()
+        filter.doFilter(oversized, rejected, FilterChain { _, _ -> error("chain must not run") })
+
+        assertEquals(413, rejected.status)
+        assertTrue(rejected.contentAsString.contains("PAYLOAD_TOO_LARGE"))
+        assertTrue(rejected.contentAsString.contains("3 MiB"))
+    }
+
+    @Test
+    fun `only exact POST source preview receives the 3 MiB allowance`() {
+        val body = ByteArray(RequestBodySizeLimitFilter.DEFAULT_MAX_BODY_BYTES + 1)
+        listOf(
+            "GET" to RequestBodySizeLimitFilter.SOURCE_PREVIEW_PATH,
+            "PUT" to RequestBodySizeLimitFilter.SOURCE_PREVIEW_PATH,
+            "POST" to "${RequestBodySizeLimitFilter.SOURCE_PREVIEW_PATH}/",
+            "POST" to "${RequestBodySizeLimitFilter.SOURCE_PREVIEW_PATH}/extra",
+        ).forEach { (method, path) ->
+            val request = MockHttpServletRequest(method, path).apply { setContent(body) }
+            val response = MockHttpServletResponse()
+
+            filter.doFilter(request, response, FilterChain { _, _ -> error("chain must not run") })
+
+            assertEquals(413, response.status)
+            assertTrue(response.contentAsString.contains("256 KiB"))
+        }
+    }
+
+    @Test
+    fun `editor draft PUT admits up to 1 MiB including servlet context paths and rejects larger bodies`() {
+        val accepted = ByteArray(RequestBodySizeLimitFilter.MAX_EDITOR_DRAFT_BODY_BYTES) { (it % 256).toByte() }
+        val request =
+            MockHttpServletRequest("PUT", "/kira/api/v1/admin/sources/Team%20X/editor-draft").apply {
+                contextPath = "/kira"
+                setContent(accepted)
+            }
+        val response = MockHttpServletResponse()
+        var replayed = ByteArray(0)
+
+        filter.doFilter(
+            request,
+            response,
+            FilterChain { wrapped, _ -> replayed = (wrapped as HttpServletRequest).inputStream.readAllBytes() },
+        )
+
+        assertEquals(200, response.status)
+        assertArrayEquals(accepted, replayed)
+
+        val oversized =
+            MockHttpServletRequest("PUT", "/api/v1/admin/sources/Team%20X/editor-draft").apply {
+                setContent(ByteArray(RequestBodySizeLimitFilter.MAX_EDITOR_DRAFT_BODY_BYTES + 1))
+            }
+        val rejected = MockHttpServletResponse()
+        filter.doFilter(oversized, rejected, FilterChain { _, _ -> error("chain must not run") })
+
+        assertEquals(413, rejected.status)
+        assertTrue(rejected.contentAsString.contains("PAYLOAD_TOO_LARGE"))
+        assertTrue(rejected.contentAsString.contains("1 MiB"))
+    }
+
+    @Test
+    fun `non-matching editor draft routes keep the 256 KiB default limit`() {
+        val body = ByteArray(RequestBodySizeLimitFilter.DEFAULT_MAX_BODY_BYTES + 1)
+        listOf(
+            "POST" to "/api/v1/admin/sources/Draft/editor-draft",
+            "PUT" to "/api/v1/admin/sources//editor-draft",
+            "PUT" to "/api/v1/admin/sources/a/b/editor-draft",
+            "PUT" to "/api/v1/admin/sources/Draft/editor-draft/publish",
+            "PUT" to "/api/v1/admin/sources/Draft/editor-draft/",
+        ).forEach { (method, path) ->
+            val request = MockHttpServletRequest(method, path).apply { setContent(body) }
+            val response = MockHttpServletResponse()
+
+            filter.doFilter(request, response, FilterChain { _, _ -> error("chain must not run") })
+
+            assertEquals(413, response.status)
+            assertTrue(response.contentAsString.contains("256 KiB"))
+        }
+    }
+
     private companion object {
         const val BOOTSTRAP_PATH = "/api/v1/admin/source-catalog-v2/cutover/import-bundled"
     }

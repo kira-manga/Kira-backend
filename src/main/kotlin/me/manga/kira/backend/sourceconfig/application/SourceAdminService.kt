@@ -395,6 +395,7 @@ class SourceAdminService(
             mapOf("fromRevision" to toRevision, "newRevisionNumber" to newNumber, "documentRevision" to snapshot.documentRevision),
             actorId,
         )
+        metrics.publication("rollback")
         return RollbackOutcome(newNumber, snapshot.documentRevision, snapshot.checksum)
     }
 
@@ -422,7 +423,7 @@ class SourceAdminService(
         publishedDocuments.lockPublicationState()
         val snapshot = assembly.materialize(actorId)
         auditDocumentPublished(snapshot, actorId)
-        metrics.publication("rollback")
+        metrics.publication("republish")
         return PublishOutcome(snapshot.documentRevision, snapshot.checksum, noOp = false)
     }
 
