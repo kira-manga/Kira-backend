@@ -214,3 +214,38 @@ known-good image digest. Database migrations are forward-only: never reverse or 
 migration. If a release has migrated the schema, deploy a tested forward-recovery migration compatible
 with both the prior and next application versions. Follow `docs/DISASTER_RECOVERY.md` for data loss or
 database restoration; follow `docs/SOURCE_CONFIG_LIFECYCLE.md` only for publication-pointer repair.
+
+### Irreversible source-catalog V2 rollback boundary (V10 / V13.2 / V13.3)
+
+`V10__source_catalog_v2.sql` expanded `source_configs.status` with the server-only `'withheld'` wire
+value and introduced the signed V2 catalog tables (`published_source_catalogs`,
+`published_source_catalog_entries`, `published_source_catalog_removed`).
+`V13_2__source_catalog_bootstrap_state.sql` and `V13_3__source_catalog_reconciliation.sql` added
+`document_publication_state.bootstrap_phase` (`pending`, `complete`, `reconciliation_required`,
+`reconciled`) and origin/reconciliation receipts.
+
+Once V10+ has been applied and the generic V2 cutover (or any writer persisting `'withheld'`) has
+committed, **rolling back to a pre-V10 backend image against the migrated database is unsupported
+and unsafe**: pre-V10 binaries pass liveness/readiness but fail lazily on admin source reads and
+bundled imports with `Unknown source lifecycle status wire value: 'withheld'`, while also removing
+the V2 manifest/source endpoints. Current binaries run `SourceVocabularyStartupValidator` via
+`StartupConsistencyRunner` before readiness turns green and fail closed with an
+`IllegalStateException` if any persisted wire value in `source_configs.status`,
+`source_config_revisions.status`, `document_publication_state.bootstrap_phase`,
+`published_source_catalog_entries.lifecycle`, `published_source_catalog_removed.lifecycle`, or
+`source_changesets.status` is unrecognized. After crossing the V10 / V13.2 / V13.3 cutover boundary,
+recover by rolling forward to a compatible patched image or restoring a pre-cutover matched DB/media
+backup pair per `docs/DISASTER_RECOVERY.md`.
+
+### Mandatory two-phase expand/contract rule for persisted enums
+
+Every future change to a persisted enum or wire vocabulary MUST follow two-phase expand/contract:
+
+1. **Release N (expand reader):** add the new wire value to the Kotlin domain enum (and
+   `SourceVocabularyStartupValidator`), keep all writers unable to persist the new value, and roll
+   out so every supported rollback target can decode it.
+2. **Release N+1 (expand schema and writer):** add the wire value to the database `CHECK` constraint
+   in a forward-only Flyway migration and enable writers only after Release N is the rollback floor.
+3. **Contract (remove an obsolete wire value):** stop writing the old value and drain/migrate rows in
+   one release; narrow the database `CHECK` constraint and remove Kotlin reader support only in a
+   later release after rollback to any writer of the old value is no longer required.

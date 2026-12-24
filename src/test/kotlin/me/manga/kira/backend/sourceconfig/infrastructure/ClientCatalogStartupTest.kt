@@ -43,6 +43,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 class ClientCatalogStartupTest {
     private val fixture = ClientCatalogFixture()
     private val floor = mock(RevisionFloorStartupValidator::class.java)
+    private val vocabulary = mock(SourceVocabularyStartupValidator::class.java)
     private val state = mock(PublicationStateStartupValidator::class.java)
 
     @Test
@@ -56,8 +57,9 @@ class ClientCatalogStartupTest {
             assertTrue(AopUtils.isAopProxy(query))
             // ContextRunner does not invoke ApplicationRunner automatically; use the real boot caller.
             context.getBean(StartupConsistencyRunner::class.java).run(DefaultApplicationArguments())
-            inOrder(floor, state, fixture.documents).apply {
+            inOrder(floor, vocabulary, state, fixture.documents).apply {
                 verify(floor).validate()
+                verify(vocabulary).validate()
                 verify(state).validate()
                 verify(fixture.documents).latestPointer()
             }
@@ -80,16 +82,17 @@ class ClientCatalogStartupTest {
             // Existing signer lifecycle initialization is outside the client startup/read interaction assertion.
             clearInvocations(fixture.documents, fixture.catalogs, fixture.signer)
             startup.run(DefaultApplicationArguments())
-            inOrder(floor, state).apply {
+            inOrder(floor, vocabulary, state).apply {
                 verify(floor).validate()
+                verify(vocabulary).validate()
                 verify(state).validate()
             }
             verifyNoInteractions(fixture.documents, fixture.catalogs, fixture.signer)
-            clearInvocations(floor, state)
+            clearInvocations(floor, vocabulary, state)
             val refusal = IllegalStateException("synthetic existing floor refusal")
             doThrow(refusal).`when`(floor).validate()
             assertSame(refusal, assertThrows(IllegalStateException::class.java) { startup.run(DefaultApplicationArguments()) })
-            verifyNoInteractions(state, fixture.documents, fixture.catalogs, fixture.signer)
+            verifyNoInteractions(vocabulary, state, fixture.documents, fixture.catalogs, fixture.signer)
         }
     }
 
@@ -152,6 +155,7 @@ class ClientCatalogStartupTest {
         .withBean("catalogs", PublishedSourceCatalogRepository::class.java, { fixture.catalogs })
         .withBean("signer", DocumentSigner::class.java, { fixture.signer })
         .withBean("floor", RevisionFloorStartupValidator::class.java, { floor })
+        .withBean("vocabulary", SourceVocabularyStartupValidator::class.java, { vocabulary })
         .withBean("state", PublicationStateStartupValidator::class.java, { state })
         .withBean("transactionManager", PlatformTransactionManager::class.java, { FixtureTransactions() })
 

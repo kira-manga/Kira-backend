@@ -185,6 +185,21 @@ Abnormal-state recovery requires separately authorized reconciliation of actual 
 All migrations remain **forward-only**; application rollback neither reverses schema/data changes
 nor guarantees compatibility with a migrated database.
 
+In particular, the source-catalog V2 cutover (`V10__source_catalog_v2.sql` persisting
+`source_configs.status = 'withheld'`, followed by `V13_2__source_catalog_bootstrap_state.sql` and
+`V13_3__source_catalog_reconciliation.sql` adding `document_publication_state.bootstrap_phase`) is an
+**irreversible rollback boundary** once V10+ data has been written. Do **not** use
+`kira-deploy activate backend <pre-V10-image-id>` or rely on pre-V10 image rollback against a
+post-cutover database: pre-V10 images pass health checks but fail lazily on admin/import reads with
+`Unknown source lifecycle status wire value: 'withheld'`. Current images run
+`SourceVocabularyStartupValidator` before readiness turns green and fail closed with an
+`IllegalStateException` if an unrecognized persisted wire value is detected. After crossing this
+boundary, recover by rolling forward with a compatible image or executing a matched pre-cutover
+database/media restore per [DISASTER_RECOVERY.md](../../docs/DISASTER_RECOVERY.md). All future
+persisted enum additions must follow the mandatory two-phase expand/contract rule (reader-compatible
+release first, then schema `CHECK` + writer release) documented in
+[DEPLOYMENT.md](../../docs/DEPLOYMENT.md#mandatory-two-phase-expandcontract-rule-for-persisted-enums).
+
 Focused offline tests (synthetic API/archives and disposable command stubs only):
 
 ```bash

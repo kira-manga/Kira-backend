@@ -1,7 +1,13 @@
 package me.manga.kira.backend.sourceconfig
 
+import me.manga.kira.backend.sourceconfig.domain.InitialSourceCatalogPhase
+import me.manga.kira.backend.sourceconfig.domain.RevisionStatus
+import me.manga.kira.backend.sourceconfig.domain.SourceChangesetStatus
+import me.manga.kira.backend.sourceconfig.domain.SourceLifecycleStatus
+import me.manga.kira.backend.sourceconfig.infrastructure.SourceVocabularyStartupValidator
 import me.manga.kira.backend.support.AbstractIntegrationTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.springframework.dao.DataIntegrityViolationException
@@ -83,5 +89,52 @@ class FlywayMigrationIT : AbstractIntegrationTest() {
             )
         }
         assertEquals("23502", (missing.mostSpecificCause as SQLException).sqlState)
+    }
+
+    @Test
+    fun `source catalog DB CHECK constraints match Kotlin domain enum wire sets`() {
+        val entryLifecycles = SourceVocabularyStartupValidator.PUBLISHED_CATALOG_ENTRY_LIFECYCLES
+        val removedLifecycles = SourceVocabularyStartupValidator.PUBLISHED_CATALOG_REMOVED_LIFECYCLES
+        val expectedByConstraint = mapOf(
+            ("source_configs" to "chk_source_configs_status") to SourceLifecycleStatus.entries.mapTo(linkedSetOf()) { it.wire },
+            ("source_config_revisions" to "chk_revision_status") to RevisionStatus.entries.mapTo(linkedSetOf()) { it.wire },
+            ("document_publication_state" to "chk_bootstrap_phase") to InitialSourceCatalogPhase.entries.mapTo(linkedSetOf()) { it.wire },
+            ("published_source_catalog_entries" to "chk_source_catalog_entry_lifecycle") to entryLifecycles,
+            ("published_source_catalog_removed" to "chk_source_catalog_removed_lifecycle") to removedLifecycles,
+            ("source_changesets" to "chk_source_changeset_status") to SourceChangesetStatus.entries.mapTo(linkedSetOf()) { it.wire },
+        )
+
+        assertEquals(
+            expectedByConstraint.keys,
+            SourceVocabularyStartupValidator.VOCABULARIES.mapTo(linkedSetOf()) { it.table to it.constraintName },
+            "SourceVocabularyStartupValidator must cover every source-catalog vocabulary CHECK constraint",
+        )
+
+        expectedByConstraint.forEach { (tableAndConstraint, expectedValues) ->
+            val (table, constraintName) = tableAndConstraint
+            val definition = jdbcTemplate.queryForObject(
+                """
+                SELECT pg_get_constraintdef(c.oid)
+                FROM pg_constraint c
+                JOIN pg_class t ON t.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = 'public' AND t.relname = ? AND c.conname = ? AND c.contype = 'c'
+                """.trimIndent(),
+                String::class.java,
+                table,
+                constraintName,
+            )
+            assertNotNull(definition, "Expected CHECK constraint $constraintName on $table")
+            val dbValues = WIRE_LITERAL_REGEX.findAll(requireNotNull(definition)).map { it.groupValues[1] }.toSet()
+            assertEquals(
+                expectedValues,
+                dbValues,
+                "DB CHECK constraint $table.$constraintName must match Kotlin enum wire values",
+            )
+        }
+    }
+
+    private companion object {
+        val WIRE_LITERAL_REGEX = Regex("'([a-z0-9_]+)'")
     }
 }
