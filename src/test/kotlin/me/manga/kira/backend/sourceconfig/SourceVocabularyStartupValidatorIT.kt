@@ -184,9 +184,8 @@ class SourceVocabularyStartupValidatorIT : AbstractAdminSourceIT() {
         assertDoesNotThrow { vocabularyValidator.validate() }
     }
 
-    private fun distinctValues(table: String, column: String): Set<String> {
-        return jdbcTemplate.queryForList("SELECT DISTINCT $column FROM $table", String::class.java).toSet()
-    }
+    private fun distinctValues(table: String, column: String): Set<String> =
+        jdbcTemplate.queryForList("SELECT DISTINCT $column FROM $table", String::class.java).toSet()
 
     private fun insertChangeset(status: String, appliedDocumentRevision: Long?) {
         if (appliedDocumentRevision != null) {

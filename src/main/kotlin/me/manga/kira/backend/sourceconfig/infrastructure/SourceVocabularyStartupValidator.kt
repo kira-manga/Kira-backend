@@ -51,12 +51,7 @@ class SourceVocabularyStartupValidator(private val jdbc: JdbcTemplate) {
             "release or perform a tested forward-recovery/restoration procedure."
     }
 
-    internal data class VocabularyCheck(
-        val table: String,
-        val column: String,
-        val constraintName: String,
-        val supportedValues: Set<String>,
-    ) {
+    internal data class VocabularyCheck(val table: String, val column: String, val constraintName: String, val supportedValues: Set<String>) {
         val distinctQuery: String = "SELECT DISTINCT $column FROM $table"
     }
 
