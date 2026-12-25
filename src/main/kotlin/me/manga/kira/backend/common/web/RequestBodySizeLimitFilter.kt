@@ -19,10 +19,11 @@ import java.nio.charset.StandardCharsets
 
 /**
  * Enforces the HTTP body-size contract before MVC/Jackson/strict source parsing. The normal cap is
- * 256 KiB; bundled import, atomic bootstrap import and tutorial media receive 5 MiB. Nonmultipart
- * bodies are read at most `limit + 1` bytes and replayed from memory, so chunked or falsely-small
- * Content-Length requests cannot bypass the cap. An over-limit response is a bounded RFC-9457
- * problem and never echoes submitted content.
+ * 256 KiB; source editor draft saves receive 1 MiB, source preview receives 3 MiB, and bundled
+ * import, atomic bootstrap import and tutorial media receive 5 MiB. Nonmultipart bodies are read at
+ * most `limit + 1` bytes and replayed from memory, so chunked or falsely-small Content-Length
+ * requests cannot bypass the cap. An over-limit response is a bounded RFC-9457 problem and never
+ * echoes submitted content.
  */
 class RequestBodySizeLimitFilter(private val objectMapper: ObjectMapper) : OncePerRequestFilter() {
 
@@ -54,19 +55,27 @@ class RequestBodySizeLimitFilter(private val objectMapper: ObjectMapper) : OnceP
     private fun limitFor(request: HttpServletRequest): Int {
         val applicationPath = request.requestURI.removePrefix(request.contextPath)
         val bootstrapImport = request.method == "POST" && applicationPath == BOOTSTRAP_IMPORT_PATH
-        return if (applicationPath == IMPORT_PATH || applicationPath == TUTORIAL_MEDIA_PATH || bootstrapImport) {
-            MAX_IMPORT_BODY_BYTES
-        } else {
-            DEFAULT_MAX_BODY_BYTES
+        return when {
+            applicationPath == IMPORT_PATH || applicationPath == TUTORIAL_MEDIA_PATH || bootstrapImport -> MAX_IMPORT_BODY_BYTES
+            request.method == "POST" && applicationPath == SOURCE_PREVIEW_PATH -> MAX_SOURCE_PREVIEW_BODY_BYTES
+            request.method == "PUT" && isEditorDraftPath(applicationPath) -> MAX_EDITOR_DRAFT_BODY_BYTES
+            else -> DEFAULT_MAX_BODY_BYTES
         }
+    }
+
+    private fun isEditorDraftPath(applicationPath: String): Boolean {
+        if (!applicationPath.startsWith(SOURCES_PREFIX) || !applicationPath.endsWith(EDITOR_DRAFT_SUFFIX)) return false
+        val segment = applicationPath.removePrefix(SOURCES_PREFIX).removeSuffix(EDITOR_DRAFT_SUFFIX)
+        return segment.isNotEmpty() && !segment.contains('/')
     }
 
     private fun writeTooLarge(response: HttpServletResponse, limit: Int) {
         val detail =
-            if (limit == MAX_IMPORT_BODY_BYTES) {
-                "request body exceeds the 5 MiB import limit."
-            } else {
-                "request body exceeds the 256 KiB limit."
+            when (limit) {
+                MAX_IMPORT_BODY_BYTES -> "request body exceeds the 5 MiB import limit."
+                MAX_SOURCE_PREVIEW_BODY_BYTES -> "request body exceeds the 3 MiB preview limit."
+                MAX_EDITOR_DRAFT_BODY_BYTES -> "request body exceeds the 1 MiB editor draft limit."
+                else -> "request body exceeds the 256 KiB limit."
             }
         response.status = HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE
         response.contentType = MediaType.APPLICATION_PROBLEM_JSON_VALUE
@@ -117,9 +126,14 @@ class RequestBodySizeLimitFilter(private val objectMapper: ObjectMapper) : OnceP
 
     companion object {
         const val DEFAULT_MAX_BODY_BYTES = 256 * 1024
+        const val MAX_EDITOR_DRAFT_BODY_BYTES = 1024 * 1024
+        const val MAX_SOURCE_PREVIEW_BODY_BYTES = 3 * 1024 * 1024
         const val MAX_IMPORT_BODY_BYTES = 5 * 1024 * 1024
         const val IMPORT_PATH = "/api/v1/admin/sources/import-bundled"
         const val BOOTSTRAP_IMPORT_PATH = "/api/v1/admin/source-catalog-v2/cutover/import-bundled"
+        const val SOURCE_PREVIEW_PATH = "/api/v1/admin/source-preview"
         const val TUTORIAL_MEDIA_PATH = "/api/v1/admin/tutorial-media"
+        private const val SOURCES_PREFIX = "/api/v1/admin/sources/"
+        private const val EDITOR_DRAFT_SUFFIX = "/editor-draft"
     }
 }

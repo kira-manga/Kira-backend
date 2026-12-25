@@ -70,8 +70,15 @@ class AdminSourcesController(
      * full error list; malformed JSON is the parser's 400.
      */
     @PostMapping("/import-bundled")
-    fun importBundled(httpRequest: HttpServletRequest, @AuthenticationPrincipal admin: AuthenticatedUser): ImportBundledResponse =
-        ImportBundledResponse.of(bundledImportService.import(httpRequest.readBoundedBody(MAX_IMPORT_BODY_BYTES), admin.id))
+    fun importBundled(
+        httpRequest: HttpServletRequest,
+        @RequestHeader(name = AdminStepUpService.HEADER, required = false) proof: String?,
+        @AuthenticationPrincipal admin: AuthenticatedUser,
+    ): ImportBundledResponse {
+        val body = httpRequest.readBoundedBody(MAX_IMPORT_BODY_BYTES)
+        stepUp.requireSourceMutation(admin.id, proof)
+        return ImportBundledResponse.of(bundledImportService.import(body, admin.id))
+    }
 
     @GetMapping
     fun list(@RequestParam(required = false) status: String?): List<AdminSourceResponse> =
@@ -110,16 +117,35 @@ class AdminSourcesController(
         ValidationResultDto.of(sourceAdminService.getLatestValidation(api, number))
 
     @PostMapping("/{api}/revisions/{number}/publish")
-    fun publish(@PathVariable api: String, @PathVariable number: Int, @AuthenticationPrincipal admin: AuthenticatedUser): PublishResponse =
-        PublishResponse.of(sourceAdminService.publish(api, number, admin.id))
+    fun publish(
+        @PathVariable api: String,
+        @PathVariable number: Int,
+        @RequestHeader(name = AdminStepUpService.HEADER, required = false) proof: String?,
+        @AuthenticationPrincipal admin: AuthenticatedUser,
+    ): PublishResponse {
+        stepUp.requireSourceMutation(admin.id, proof)
+        return PublishResponse.of(sourceAdminService.publish(api, number, admin.id))
+    }
 
     @PostMapping("/{api}/disable")
-    fun disable(@PathVariable api: String, @AuthenticationPrincipal admin: AuthenticatedUser): PublishResponse =
-        PublishResponse.of(sourceAdminService.disable(api, admin.id))
+    fun disable(
+        @PathVariable api: String,
+        @RequestHeader(name = AdminStepUpService.HEADER, required = false) proof: String?,
+        @AuthenticationPrincipal admin: AuthenticatedUser,
+    ): PublishResponse {
+        stepUp.requireSourceMutation(admin.id, proof)
+        return PublishResponse.of(sourceAdminService.disable(api, admin.id))
+    }
 
     @PostMapping("/{api}/enable")
-    fun enable(@PathVariable api: String, @AuthenticationPrincipal admin: AuthenticatedUser): PublishResponse =
-        PublishResponse.of(sourceAdminService.enable(api, admin.id))
+    fun enable(
+        @PathVariable api: String,
+        @RequestHeader(name = AdminStepUpService.HEADER, required = false) proof: String?,
+        @AuthenticationPrincipal admin: AuthenticatedUser,
+    ): PublishResponse {
+        stepUp.requireSourceMutation(admin.id, proof)
+        return PublishResponse.of(sourceAdminService.enable(api, admin.id))
+    }
 
     @PutMapping("/{api}/operational-mode")
     fun setOperationalMode(
@@ -136,19 +162,36 @@ class AdminSourcesController(
     }
 
     @PostMapping("/{api}/retire")
-    fun retire(@PathVariable api: String, @AuthenticationPrincipal admin: AuthenticatedUser): PublishResponse =
-        PublishResponse.of(sourceAdminService.retire(api, admin.id))
+    fun retire(
+        @PathVariable api: String,
+        @RequestHeader(name = AdminStepUpService.HEADER, required = false) proof: String?,
+        @AuthenticationPrincipal admin: AuthenticatedUser,
+    ): PublishResponse {
+        stepUp.requireSourceMutation(admin.id, proof)
+        return PublishResponse.of(sourceAdminService.retire(api, admin.id))
+    }
 
     @PostMapping("/{api}/remove")
-    fun remove(@PathVariable api: String, @Valid @RequestBody request: RemoveRequest, @AuthenticationPrincipal admin: AuthenticatedUser): PublishResponse =
-        PublishResponse.of(sourceAdminService.remove(api, request.confirm, admin.id))
+    fun remove(
+        @PathVariable api: String,
+        @Valid @RequestBody request: RemoveRequest,
+        @RequestHeader(name = AdminStepUpService.HEADER, required = false) proof: String?,
+        @AuthenticationPrincipal admin: AuthenticatedUser,
+    ): PublishResponse {
+        stepUp.requireSourceMutation(admin.id, proof)
+        return PublishResponse.of(sourceAdminService.remove(api, request.confirm, admin.id))
+    }
 
     @PostMapping("/{api}/rollback")
     fun rollback(
         @PathVariable api: String,
         @Valid @RequestBody request: RollbackRequest,
+        @RequestHeader(name = AdminStepUpService.HEADER, required = false) proof: String?,
         @AuthenticationPrincipal admin: AuthenticatedUser,
-    ): RollbackResponse = RollbackResponse.of(sourceAdminService.rollback(api, request.toRevision, admin.id))
+    ): RollbackResponse {
+        stepUp.requireSourceMutation(admin.id, proof)
+        return RollbackResponse.of(sourceAdminService.rollback(api, request.toRevision, admin.id))
+    }
 
     /** Read the raw request body (UTF-8) for the STRICT authoring parser (PLAN §7). */
     private fun HttpServletRequest.readBody(): String = inputStream.readBytes().toString(Charsets.UTF_8)

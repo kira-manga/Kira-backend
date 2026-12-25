@@ -226,6 +226,27 @@ class SourceEditorDraftIT : AbstractAdminSourceIT() {
     }
 
     @Test
+    fun `autosave accepts drafts larger than 256 KiB within the 512 KiB service cap`() {
+        createSource(SourceConfigFixtures.validGenericSource("LargeDraft")).andExpect { status { isCreated() } }
+        mockMvc.post("/api/v1/admin/sources/LargeDraft/editor-draft") {
+            header("Authorization", "Bearer $adminToken")
+            contentType = MediaType.APPLICATION_JSON
+            content = "{}"
+        }.andExpect { status { isOk() } }
+
+        val largeContent = """{"api":"LargeDraft","padding":"${"x".repeat(300 * 1024)}"}"""
+        mockMvc.put("/api/v1/admin/sources/LargeDraft/editor-draft") {
+            header("Authorization", "Bearer $adminToken")
+            header("If-Match", "\"draft-1\"")
+            contentType = MediaType.APPLICATION_JSON
+            content = objectMapper.writeValueAsString(mapOf("content" to largeContent))
+        }.andExpect {
+            status { isOk() }
+            header { string("ETag", "\"draft-2\"") }
+        }
+    }
+
+    @Test
     fun `quick publish is atomic and requires one-time password step-up`() {
         bootstrapInitialCatalog()
         val snapshotsBefore = snapshotCount()

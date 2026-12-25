@@ -1,9 +1,13 @@
 package me.manga.kira.backend.sourceconfig.admin
 
+import io.micrometer.core.instrument.MeterRegistry
+import me.manga.kira.backend.security.AdminStepUpService
 import me.manga.kira.backend.sourceconfig.SourceConfigFixtures
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.test.web.servlet.post
 
 /**
  * PLAN §11 test 15 — `RollbackIT`: publish r1, publish r2 (changed baseUrl), rollback to 1 → a NEW r3
@@ -13,6 +17,12 @@ import org.junit.jupiter.api.Test
  */
 class RollbackIT : AbstractAdminSourceIT() {
     override val bootstrapCatalogBeforeEach: Boolean = true
+
+    @Autowired
+    private lateinit var meterRegistry: MeterRegistry
+
+    private fun publicationCount(outcome: String): Double =
+        meterRegistry.find("kira.source.publication.events").tag("outcome", outcome).counter()?.count() ?: 0.0
 
     @Test
     fun `a never-published draft cannot use rollback as a disguised first publish`() {
@@ -53,6 +63,8 @@ class RollbackIT : AbstractAdminSourceIT() {
         assertTrue(doc2 > doc1, "the document revision must grow")
 
         // Roll back to revision 1 → a NEW r3 with r1's content, published.
+        val rollbackMetricBefore = publicationCount("rollback")
+        val republishMetricBefore = publicationCount("republish")
         val rollbackBody = rollback(api, 1).andExpect { status { isOk() } }.andReturn().response.contentAsString
         val rollback = objectMapper.readTree(rollbackBody)
         assertEquals(3, rollback.get("newRevisionNumber").asInt(), "rollback creates a new highest revision")
@@ -61,6 +73,22 @@ class RollbackIT : AbstractAdminSourceIT() {
 
         assertEquals(urlA, servedBaseUrl(doc3, api), "the document now serves r1's baseUrl")
         assertEquals(3, latestRevisionNumber(api), "revision numbers only grow (r1,r2,r3)")
+        assertEquals(rollbackMetricBefore + 1.0, publicationCount("rollback"), "rollback must emit the rollback publication metric")
+        assertEquals(republishMetricBefore, publicationCount("republish"), "rollback must not emit the republish metric")
+    }
+
+    @Test
+    fun `republish emits republish publication metric instead of rollback`() {
+        val rollbackMetricBefore = publicationCount("rollback")
+        val republishMetricBefore = publicationCount("republish")
+
+        mockMvc.post("/api/v1/admin/documents/republish") {
+            header("Authorization", "Bearer $adminToken")
+            header(AdminStepUpService.HEADER, issueStepUp())
+        }.andExpect { status { isOk() } }
+
+        assertEquals(republishMetricBefore + 1.0, publicationCount("republish"), "republish must emit the republish metric")
+        assertEquals(rollbackMetricBefore, publicationCount("rollback"), "republish must not emit the rollback metric")
     }
 
     @Test

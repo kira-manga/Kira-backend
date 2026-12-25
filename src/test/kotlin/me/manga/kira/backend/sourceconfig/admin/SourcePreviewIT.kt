@@ -61,4 +61,32 @@ class SourcePreviewIT : AbstractAdminSourceIT() {
             .andExpect(status().isBadRequest)
             .andExpect(jsonPath("$.errors[0].code").value("NON_GENERIC_PREVIEW_FORBIDDEN"))
     }
+
+    @Test
+    fun `preview accepts response fixtures larger than the 256 KiB default filter cap`() {
+        val source = SourceConfigFixtures.validGenericSource("LargePreview")
+        val paddedBody = """{"items":[],"padding":"${"a".repeat(350 * 1024)}"}"""
+        val pending =
+            mockMvc.post("/api/v1/admin/source-preview") {
+                header("Authorization", "Bearer $adminToken")
+                contentType = MediaType.APPLICATION_JSON
+                content =
+                    objectMapper.writeValueAsString(
+                        mapOf(
+                            "sourceJson" to toJson(source),
+                            "operation" to "home",
+                            "page" to 1,
+                            "responseStatus" to 200,
+                            "responseBody" to paddedBody,
+                        ),
+                    )
+            }.andExpect {
+                request { asyncStarted() }
+            }.andReturn()
+        mockMvc
+            .perform(asyncDispatch(pending))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.output").isArray)
+    }
 }

@@ -1,6 +1,7 @@
 package me.manga.kira.backend.sourceconfig.api
 
 import jakarta.servlet.http.HttpServletResponse
+import me.manga.kira.backend.security.AdminStepUpService
 import me.manga.kira.backend.security.AuthenticatedUser
 import me.manga.kira.backend.sourceconfig.api.dto.DocumentSummaryResponse
 import me.manga.kira.backend.sourceconfig.api.dto.DocumentValidationResponse
@@ -27,7 +28,11 @@ import org.springframework.web.bind.annotation.RestController
  */
 @RestController
 @RequestMapping("/api/v1/admin/documents")
-class AdminDocumentsController(private val sourceAdminService: SourceAdminService, private val documentResponseWriter: DocumentResponseWriter) {
+class AdminDocumentsController(
+    private val sourceAdminService: SourceAdminService,
+    private val documentResponseWriter: DocumentResponseWriter,
+    private val stepUp: AdminStepUpService,
+) {
 
     @GetMapping
     fun list(@RequestParam parameters: MultiValueMap<String, String>, response: HttpServletResponse): List<DocumentSummaryResponse> {
@@ -48,5 +53,11 @@ class AdminDocumentsController(private val sourceAdminService: SourceAdminServic
     fun validateCandidate(): DocumentValidationResponse = DocumentValidationResponse.of(sourceAdminService.validateCandidateDocument())
 
     @PostMapping("/republish")
-    fun republish(@AuthenticationPrincipal admin: AuthenticatedUser): PublishResponse = PublishResponse.of(sourceAdminService.republish(admin.id))
+    fun republish(
+        @RequestHeader(name = AdminStepUpService.HEADER, required = false) proof: String?,
+        @AuthenticationPrincipal admin: AuthenticatedUser,
+    ): PublishResponse {
+        stepUp.requireSourceMutation(admin.id, proof)
+        return PublishResponse.of(sourceAdminService.republish(admin.id))
+    }
 }

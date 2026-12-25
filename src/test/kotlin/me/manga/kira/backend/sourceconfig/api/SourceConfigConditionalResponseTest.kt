@@ -1,12 +1,16 @@
 package me.manga.kira.backend.sourceconfig.api
 
+import me.manga.kira.backend.common.CanonicalJson
 import me.manga.kira.backend.common.Sha256
+import me.manga.kira.backend.security.AdminStepUpService
 import me.manga.kira.backend.sourceconfig.application.ClientCatalogQueryService
 import me.manga.kira.backend.sourceconfig.application.SourceAdminService
 import me.manga.kira.backend.sourceconfig.application.SourceCatalogQueryService
 import me.manga.kira.backend.sourceconfig.domain.PublishedDocument
 import me.manga.kira.backend.sourceconfig.domain.PublishedSourceArtifact
 import me.manga.kira.backend.sourceconfig.domain.PublishedSourceCatalog
+import me.manga.kira.backend.sourceconfig.domain.model.RemovedSourceEntry
+import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogManifest
 import me.manga.kira.backend.sourceconfig.signing.DocumentSigner
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -57,7 +61,7 @@ class SourceConfigConditionalResponseTest {
         mockMvc =
             MockMvcBuilders.standaloneSetup(
                 SourceDocumentController(clientQuery, documents, signer),
-                AdminDocumentsController(admin, documents),
+                AdminDocumentsController(admin, documents, mock(AdminStepUpService::class.java)),
                 SourceCatalogV2Controller(catalogQuery, SourceCatalogV2ResponseWriter(), clientQuery),
             ).build()
     }
@@ -95,6 +99,27 @@ class SourceConfigConditionalResponseTest {
         assertEquals(listOf("\"stale\"", weakTag), Collections.list(result.request.getHeaders(HttpHeaders.IF_NONE_MATCH)))
         assertNotModified(delivery, result.response)
         verifyNoInteractions(signer)
+    }
+
+    @Test
+    fun `canonical v2 manifest always emits removed lifecycle while still decoding legacy tombstones`() {
+        val model =
+            SourceCatalogManifest(
+                schemaVersion = 1,
+                sourceSchemaVersion = 1,
+                catalogRevision = 103,
+                generatedAt = createdAt.toString(),
+                sources = emptyList(),
+                removedSources = listOf(RemovedSourceEntry("مفقود")),
+            )
+        val canonical = CanonicalJson.canonicalize(SourceCatalogManifest.serializer(), model)
+        assertEquals(manifest.manifestJson, canonical)
+        assertTrue(canonical.contains("""{"api":"مفقود","lifecycle":"removed"}"""))
+
+        val legacy =
+            """{"catalogRevision":103,"generatedAt":"$createdAt","removedSources":[{"api":"مفقود"}]""" +
+                ""","schemaVersion":1,"sourceSchemaVersion":1,"sources":[]}"""
+        assertEquals(model, CanonicalJson.json.decodeFromString(SourceCatalogManifest.serializer(), legacy))
     }
 
     private fun assertNotModified(delivery: Delivery, response: MockHttpServletResponse) {
@@ -193,7 +218,8 @@ class SourceConfigConditionalResponseTest {
 
     private fun catalog(): PublishedSourceCatalog {
         val body =
-            """{"catalogRevision":103,"generatedAt":"$createdAt","removedSources":[{"api":"مفقود"}],"schemaVersion":1,"sourceSchemaVersion":1,"sources":[]}"""
+            """{"catalogRevision":103,"generatedAt":"$createdAt","removedSources":[{"api":"مفقود","lifecycle":"removed"}]""" +
+                ""","schemaVersion":1,"sourceSchemaVersion":1,"sources":[]}"""
         return PublishedSourceCatalog(
             id = UUID(0, 103),
             catalogRevision = 103,

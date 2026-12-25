@@ -2,12 +2,14 @@ package me.manga.kira.backend.sourceconfig.admin
 
 import me.manga.kira.backend.common.exception.UnauthorizedException
 import me.manga.kira.backend.security.AdminStepUpService
+import me.manga.kira.backend.sourceconfig.SourceConfigFixtures
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.http.MediaType
+import org.springframework.test.web.servlet.ResultActionsDsl
 import org.springframework.test.web.servlet.post
 
 class AdminStepUpIT : AbstractAdminSourceIT() {
@@ -67,5 +69,50 @@ class AdminStepUpIT : AbstractAdminSourceIT() {
                 stepUp.requireSourceMutation(admin.id, issued.token)
             }
         assertEquals("ADMIN_STEP_UP_REQUIRED", expired.code)
+    }
+
+    @Test
+    fun `legacy direct source and document mutation endpoints require fresh step-up proof`() {
+        bootstrapInitialCatalog()
+        val api = "StepUpLegacy"
+        createSource(SourceConfigFixtures.validGenericSource(api)).andExpect { status { isCreated() } }
+        publish(api, 1).andExpect { status { isOk() } }
+        createRevision(api, SourceConfigFixtures.validGenericSource(api).copy(displayName = "Updated")).andExpect { status { isCreated() } }
+
+        val before = publicState()
+        val missingAndInvalid = listOf<String?>(null, "invalid-step-up-proof")
+        val postRepublish: (String?) -> ResultActionsDsl = { proof ->
+            mockMvc.post("/api/v1/admin/documents/republish") {
+                header("Authorization", "Bearer $adminToken")
+                if (proof != null) header(AdminStepUpService.HEADER, proof)
+            }
+        }
+        val endpoints: List<(String?) -> ResultActionsDsl> =
+            listOf(
+                { proof -> publish(api, 2, proof) },
+                { proof -> disable(api, proof) },
+                { proof -> enable(api, proof) },
+                { proof -> retire(api, proof) },
+                { proof -> remove(api, api, proof) },
+                { proof -> rollback(api, 1, proof) },
+                { proof -> importBundled("""{"schemaVersion":1,"sources":[]}""", proof) },
+                postRepublish,
+            )
+        endpoints.forEach { call ->
+            missingAndInvalid.forEach { proof ->
+                call(proof).andExpect {
+                    status { isUnauthorized() }
+                    jsonPath("$.errors[0].code") { value("ADMIN_STEP_UP_REQUIRED") }
+                }
+            }
+        }
+        assertPublicStateUnchanged(before)
+
+        val proof = issueStepUp()
+        postRepublish(proof).andExpect { status { isOk() } }
+        postRepublish(proof).andExpect {
+            status { isUnauthorized() }
+            jsonPath("$.errors[0].code") { value("ADMIN_STEP_UP_REQUIRED") }
+        }
     }
 }

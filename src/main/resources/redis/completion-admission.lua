@@ -4,6 +4,7 @@
 -- -1 means indeterminate/invalid coordination. Known argument/schema errors precede every write.
 local MAX_INTEGER = 9007199254740991
 local MAX_LEASES = 4096
+local MAX_CLOCK_SKEW_MS = 60000
 local PINNED = 'PINNED'
 
 local function integer(value, minimum, maximum)
@@ -102,11 +103,14 @@ end
 local lease = decimal(ARGV[7], MAX_INTEGER)
 if not lease or lease < 1 or lease > MAX_INTEGER - now then return -1 end
 local deadline = now + lease
+if now > MAX_INTEGER - MAX_CLOCK_SKEW_MS then return -1 end
+local max_allowed = now + MAX_CLOCK_SKEW_MS
 
 local windows = {60000, 60000, 86400000}
 local limits = {}
 local counts = {}
 local cutoffs = {}
+local rate_now = now
 for i = 1, 3 do
   limits[i] = decimal(ARGV[i + 2], 2147483647)
   if not limits[i] then return -1 end
@@ -114,10 +118,6 @@ for i = 1, 3 do
     if KEYS[i] == KEYS[j] then return -1 end
   end
   if limits[i] > 0 then
-    -- Match memory's strict-before cutoff: an event exactly one window old still counts.
-    -- The extra millisecond retains that boundary event until it can no longer count.
-    if now > MAX_INTEGER - windows[i] - 1 then return -1 end
-    cutoffs[i] = string.format('%.0f', now - windows[i])
     local rate_kind = redis.call('TYPE', KEYS[i]).ok
     -- The existing names remain the authority. Legacy fixed counters are never reset/imported.
     if rate_kind ~= 'none' and rate_kind ~= 'zset' then return -1 end
@@ -126,17 +126,30 @@ for i = 1, 3 do
       local first = redis.call('ZRANGE', KEYS[i], 0, 0, 'WITHSCORES')
       local last = redis.call('ZREVRANGE', KEYS[i], 0, 0, 'WITHSCORES')
       if #first ~= 2 or #last ~= 2 then return -1 end
-      if not integer(first[2], 0, now) or not integer(last[2], 0, now) then return -1 end
+      local first_score = integer(first[2], 0, max_allowed)
+      local last_score = integer(last[2], 0, max_allowed)
+      if not first_score or not last_score then return -1 end
+      if last_score > MAX_INTEGER - windows[i] - 1 then return -1 end
       local retained_until = redis.call('PEXPIRETIME', KEYS[i])
-      if retained_until ~= tonumber(last[2]) + windows[i] + 1 then return -1 end
+      if retained_until ~= last_score + windows[i] + 1 then return -1 end
       -- Replayed/colliding UUIDs must not overwrite an event or obtain another permit.
       if redis.call('ZSCORE', KEYS[i], token) then return -1 end
+      -- Tolerate a bounded backward wall-clock step (NTP/failover) without failing closed for up to 24h.
+      if last_score > rate_now then rate_now = last_score end
     end
-    counts[i] = redis.call('ZCOUNT', KEYS[i], cutoffs[i], '+inf')
   end
 end
 
--- Decide against one server-time snapshot before any rate, quota, TTL or reservation mutation.
+-- Decide against one consistent server-time snapshot before any rate, quota, TTL or reservation mutation.
+for i = 1, 3 do
+  if limits[i] > 0 then
+    -- Match memory's strict-before cutoff: an event exactly one window old still counts.
+    -- The extra millisecond retains that boundary event until it can no longer count.
+    if rate_now > MAX_INTEGER - windows[i] - 1 then return -1 end
+    cutoffs[i] = string.format('%.0f', rate_now - windows[i])
+    counts[i] = redis.call('ZCOUNT', KEYS[i], cutoffs[i], '+inf')
+  end
+end
 for i = 1, 3 do
   if limits[i] > 0 and counts[i] >= limits[i] then return i end
 end
@@ -153,8 +166,8 @@ if count >= capacity then return 4 end
 for i = 1, 3 do
   if limits[i] > 0 then
     redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', '(' .. cutoffs[i])
-    if redis.call('ZADD', KEYS[i], 'NX', string.format('%.0f', now), token) ~= 1 then return -1 end
-    if redis.call('PEXPIREAT', KEYS[i], string.format('%.0f', now + windows[i] + 1)) ~= 1 then return -1 end
+    if redis.call('ZADD', KEYS[i], 'NX', string.format('%.0f', rate_now), token) ~= 1 then return -1 end
+    if redis.call('PEXPIREAT', KEYS[i], string.format('%.0f', rate_now + windows[i] + 1)) ~= 1 then return -1 end
   end
 end
 for i = 1, #members, 2 do

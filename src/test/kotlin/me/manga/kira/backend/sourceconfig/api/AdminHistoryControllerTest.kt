@@ -45,7 +45,7 @@ class AdminHistoryControllerTest {
     fun setUp() {
         mvc =
             MockMvcBuilders.standaloneSetup(
-                AdminDocumentsController(service, DocumentResponseWriter()),
+                AdminDocumentsController(service, DocumentResponseWriter(), mock(AdminStepUpService::class.java)),
                 AdminSourcesController(
                     service,
                     mock(SourceOperationalModeService::class.java),
