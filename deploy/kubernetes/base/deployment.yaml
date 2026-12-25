@@ -2,6 +2,10 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: kira-backend
+  labels:
+    app.kubernetes.io/name: kira-backend
+    app.kubernetes.io/part-of: kira
+    app.kubernetes.io/component: api
 spec:
   replicas: 2
   revisionHistoryLimit: 10
@@ -17,6 +21,8 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: kira-backend
+        app.kubernetes.io/part-of: kira
+        app.kubernetes.io/component: api
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/path: /actuator/prometheus

@@ -184,7 +184,11 @@ class BundledImportService(
 
                 else -> {
                     val initialStatus =
-                        if (payloadLifecycle == APP_DISABLED) SourceLifecycleStatus.DISABLED else SourceLifecycleStatus.ACTIVE
+                        when {
+                            stanza.engine != GENERIC_ENGINE -> SourceLifecycleStatus.WITHHELD
+                            payloadLifecycle == APP_DISABLED -> SourceLifecycleStatus.DISABLED
+                            else -> SourceLifecycleStatus.ACTIVE
+                        }
                     createAndPublish(stanza, neutral, canonical, checksum, payloadIndex, initialStatus, actorId, now)
                     acc.created += stanza.api
                 }
@@ -226,6 +230,7 @@ class BundledImportService(
                 if (identical) {
                     acc.unchanged += stanza.api
                 } else {
+                    if (neutral.engine != GENERIC_ENGINE) throw NonGenericPublicationForbiddenException()
                     publishNewRevision(head, neutral, canonical, checksum, actorId, now)
                     acc.updated += stanza.api
                 }
@@ -424,6 +429,7 @@ class BundledImportService(
     }
 
     private companion object {
+        const val GENERIC_ENGINE = "generic"
         const val NEUTRAL_LIFECYCLE = "active"
         const val APP_ACTIVE = "active"
         const val APP_DISABLED = "disabled"

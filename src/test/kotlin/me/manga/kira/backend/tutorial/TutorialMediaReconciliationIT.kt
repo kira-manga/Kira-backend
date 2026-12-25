@@ -452,7 +452,7 @@ class TutorialMediaReconciliationIT : TutorialMediaIntegrationSupport() {
         storage: TutorialMediaStorage = app.storage,
         repository: TutorialRepository = app.repository,
     ): TutorialMediaReconciliationService = app.proxy(
-        TutorialMediaReconciliationService(repository, storage, app.properties.copy(mediaReconciliationEnabled = true)),
+        TutorialMediaReconciliationService(repository, storage, app.properties.copy(mediaReconciliationEnabled = true), app.transaction()),
         TutorialMediaReconciliationService::class.java,
     )
 

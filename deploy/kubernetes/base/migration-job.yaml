@@ -3,7 +3,8 @@ kind: Job
 metadata:
   name: kira-backend-migrate
   labels:
-    app.kubernetes.io/name: kira-backend
+    app.kubernetes.io/name: kira-backend-migrate
+    app.kubernetes.io/part-of: kira-backend
     app.kubernetes.io/component: migration
 spec:
   backoffLimit: 1
@@ -11,15 +12,23 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: kira-backend
+        app.kubernetes.io/name: kira-backend-migrate
+        app.kubernetes.io/part-of: kira-backend
         app.kubernetes.io/component: migration
     spec:
+      serviceAccountName: kira-backend
       restartPolicy: Never
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      volumes:
+        - name: scratch
+          emptyDir:
+            sizeLimit: 64Mi
       containers:
         - name: migrate
           # Overlays MUST replace this with the exact release image digest used by the deployment.
@@ -47,6 +56,10 @@ spec:
                 secretKeyRef:
                   name: kira-backend-secrets
                   key: migration-datasource-password
+          volumeMounts:
+            - name: scratch
+              mountPath: /tmp
+              readOnly: false
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

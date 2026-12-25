@@ -83,7 +83,7 @@ class SourceQueryService(private val publishedDocuments: PublishedDocumentReposi
      * a terminally `removed` source → [SourceStanzaResult.Gone] (410); an unknown or draft-only (never
      * published) source → [SourceStanzaResult.NotFound] (404), decided by the source head row's status.
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun sourceStanza(api: String): SourceStanzaResult {
         val document = latestDocument()
         if (document != null) {

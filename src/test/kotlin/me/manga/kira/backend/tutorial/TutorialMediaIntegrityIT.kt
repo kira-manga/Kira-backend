@@ -256,6 +256,7 @@ class TutorialMediaIntegrityIT : TutorialMediaIntegrationSupport() {
             app.repository,
             app.storage,
             app.properties.copy(mediaReconciliationEnabled = enabled, mediaInspectionLimit = limit),
+            app.transaction(),
         ),
         TutorialMediaReconciliationService::class.java,
     )

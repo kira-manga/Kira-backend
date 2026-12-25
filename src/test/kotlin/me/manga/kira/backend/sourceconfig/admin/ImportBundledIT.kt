@@ -44,6 +44,10 @@ class ImportBundledIT : AbstractAdminSourceIT() {
         assertEquals(listOf("Imported Azora", "Imported SwatManga", "Imported Lavatoons", "Imported Manhwatop"), body.apis("created"))
         assertTrue(body.apis("updated").isEmpty() && body.apis("unchanged").isEmpty())
         assertTrue(body.get("documentRevision").asLong() >= 100L, "server-allocated document revision")
+        assertEquals("active", sourceStatus("Imported Azora"))
+        assertEquals("active", sourceStatus("Imported SwatManga"))
+        assertEquals("withheld", sourceStatus("Imported Lavatoons"))
+        assertEquals("withheld", sourceStatus("Imported Manhwatop"))
 
         // Public documents preserve the approved generic subset's payload order. The two legacy
         // rows remain admin-visible migration input and are never exposed.
@@ -261,6 +265,26 @@ class ImportBundledIT : AbstractAdminSourceIT() {
         assertEquals(0L, publishedRevisionCount(api), "import must not publish the draft")
         assertEquals(snapshotsBefore, snapshotCount(), "skipping only drafts is a document no-op")
         assertTrue(body.get("documentRevision") == null || body.get("documentRevision").isNull)
+    }
+
+    @Test
+    fun `changing an existing active generic source to a non-generic engine is refused with 409`() {
+        val api = "GenericToLegacy"
+        val generic = SourceConfigFixtures.validGenericSource(api)
+        createSource(generic).andExpect { status { isCreated() } }
+        publish(api, 1).andExpect { status { isOk() } }
+        val before = publicState()
+        val revisionsBefore = revisionCount(api)
+
+        val nonGenericUpdate = generic.copy(engine = "legacy", displayName = "Changed Engine")
+        importBundled(SourceConfigFixtures.document(nonGenericUpdate)).andExpect {
+            status { isConflict() }
+            jsonPath("$.errors[0].code") { value("NON_GENERIC_PUBLICATION_FORBIDDEN") }
+        }
+
+        assertEquals("active", sourceStatus(api))
+        assertEquals(revisionsBefore, revisionCount(api))
+        assertPublicStateUnchanged(before)
     }
 
     @Test

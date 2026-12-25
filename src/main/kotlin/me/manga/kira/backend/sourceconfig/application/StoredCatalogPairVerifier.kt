@@ -11,9 +11,8 @@ import me.manga.kira.backend.sourceconfig.signing.DocumentSigner
 import me.manga.kira.backend.sourceconfig.signing.DocumentSigningInput
 import me.manga.kira.backend.sourceconfig.signing.SourceCatalogSignatureCodec
 import org.springframework.stereotype.Component
-import java.security.KeyFactory
+import java.security.PublicKey
 import java.security.Signature
-import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 
 /** Read-only integrity check of original stored envelopes. Never signs, canonicalizes again or repairs historical bytes. */
@@ -33,7 +32,7 @@ class StoredCatalogPairVerifier(private val signer: DocumentSigner) {
         check(document.signatureAlgorithm == DocumentSignatureCodec.ALGORITHM && manifest.signatureAlgorithm == DocumentSignatureCodec.ALGORITHM)
         checkChain(revision, document.previousDocumentRevision, document.previousDocumentChecksum)
         checkChain(revision, manifest.previousCatalogRevision, manifest.previousCatalogChecksum)
-        val keys = signer.publicKeys()
+        val keys = signer.verificationPublicKeys()
         verifySignature(
             keys,
             document.signingKeyId,
@@ -64,14 +63,12 @@ class StoredCatalogPairVerifier(private val signer: DocumentSigner) {
         )
     }
 
-    private fun verifySignature(keys: Map<String, String>, keyId: String?, signature: String?, payload: ByteArray) {
+    private fun verifySignature(keys: Map<String, PublicKey>, keyId: String?, signature: String?, payload: ByteArray) {
         check(keyId != null && KEY_ID.matches(keyId))
         check(signature != null && signature.length == 88)
         val bytes = Base64.getDecoder().decode(signature)
         check(bytes.size == 64 && Base64.getEncoder().encodeToString(bytes) == signature)
-        val encodedKey = checkNotNull(keys[keyId])
-        check(encodedKey.length <= 512)
-        val key = KeyFactory.getInstance(DocumentSignatureCodec.ALGORITHM).generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(encodedKey)))
+        val key = checkNotNull(keys[keyId])
         val verifier = Signature.getInstance(DocumentSignatureCodec.ALGORITHM)
         verifier.initVerify(key)
         verifier.update(payload)
@@ -85,7 +82,7 @@ class StoredCatalogPairVerifier(private val signer: DocumentSigner) {
         check(document.signatureFormat == DocumentSignatureCodec.FORMAT && document.signatureAlgorithm == DocumentSignatureCodec.ALGORITHM)
         checkChain(document.documentRevision, document.previousDocumentRevision, document.previousDocumentChecksum)
         verifySignature(
-            signer.publicKeys(),
+            signer.verificationPublicKeys(),
             document.signingKeyId,
             document.signatureBase64,
             DocumentSignatureCodec.payload(
@@ -108,7 +105,7 @@ class StoredCatalogPairVerifier(private val signer: DocumentSigner) {
         check(entry.engine == "generic" && entry.checksum == artifact.checksum && HASH.matches(artifact.checksum))
         check(artifact.canonVersion == CanonicalJson.CANON_VERSION && artifact.checksum == Sha256.hexUtf8(artifact.canonicalJson))
         verifySignature(
-            signer.publicKeys(),
+            signer.verificationPublicKeys(),
             entry.sourceSigningKeyId,
             entry.sourceSignature,
             SourceCatalogSignatureCodec.sourcePayload(artifact.api, artifact.sourceRevision, artifact.checksum, artifact.canonicalJson),

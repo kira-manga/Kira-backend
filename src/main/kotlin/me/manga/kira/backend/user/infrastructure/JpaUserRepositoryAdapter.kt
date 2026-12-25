@@ -39,7 +39,7 @@ class JpaUserRepositoryAdapter(private val jpa: SpringDataUserRepository) : User
                 role = role,
                 enabled = true,
             )
-        return jpa.save(entity).toDomain()
+        return jpa.saveAndFlush(entity).toDomain()
     }
 
     @Transactional

@@ -114,6 +114,17 @@ class DocumentSigningStartupTest {
     }
 
     @Test
+    fun `malformed non-active verification key refuses refresh at startup`() {
+        val canonical = canonicalProperties() + mapOf(
+            "kira.signing.verification-keys[1].key-id" to "historical-bad-key",
+            "kira.signing.verification-keys[1].public-key" to "not-valid-base64-material!",
+        )
+        runContext(aliases = emptyMap(), canonical = canonical) { context ->
+            assertRefused(context, "kira.signing.verification-keys", listOf("historical-bad-key", "not-valid-base64-material!"))
+        }
+    }
+
+    @Test
     fun `real Boot lazy processor leaves the signer eager and cannot defer its refusal`() {
         runContext(lazyInitialization = true) { context ->
             assertNull(context.startupFailure)

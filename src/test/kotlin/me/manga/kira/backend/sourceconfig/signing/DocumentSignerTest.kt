@@ -4,6 +4,7 @@ import me.manga.kira.backend.config.KiraSigningProperties
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.security.KeyFactory
@@ -55,8 +56,13 @@ class DocumentSignerTest {
                 previousChecksum = "b".repeat(64),
                 documentJson = "{\"revision\":101}",
             )
-        val signed = requireNotNull(DocumentSigner(properties).sign(input))
+        val signer = DocumentSigner(properties)
+        val signed = requireNotNull(signer.sign(input))
+        val cachedFirst = signer.verificationPublicKeys()
+        val cachedSecond = signer.verificationPublicKeys()
 
+        assertSame(cachedFirst, cachedSecond)
+        assertTrue(cachedFirst.keys == setOf("rotation-1", "rotation-2"))
         assertTrue(verify(pair.public.encoded, input, signed.signatureBase64))
         assertFalse(verify(pair.public.encoded, input.copy(documentJson = "{\"revision\":101,\"tampered\":true}"), signed.signatureBase64))
         assertFalse(verify(pair.public.encoded, input.copy(previousRevision = 99), signed.signatureBase64))

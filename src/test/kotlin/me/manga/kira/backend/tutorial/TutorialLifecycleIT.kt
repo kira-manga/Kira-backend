@@ -4,6 +4,7 @@ import me.manga.kira.backend.audit.application.AuditService
 import me.manga.kira.backend.audit.domain.AuditAction
 import me.manga.kira.backend.config.KiraTutorialProperties
 import me.manga.kira.backend.support.AbstractIntegrationTest
+import me.manga.kira.backend.tutorial.application.ReorderItem
 import me.manga.kira.backend.tutorial.application.TutorialConflictException
 import me.manga.kira.backend.tutorial.application.TutorialMediaInUseException
 import me.manga.kira.backend.tutorial.application.TutorialMediaService
@@ -105,6 +106,11 @@ class TutorialLifecycleIT : AbstractIntegrationTest() {
         }.andReturn().response
         mockMvc.get("/api/v1/tutorials/dynamic-guide") { header("If-None-Match", requireNotNull(response.getHeader("ETag"))) }
             .andExpect { status { isNotModified() } }
+        mockMvc.get("/api/v1/tutorials/dynamic-guide") {
+            header("If-None-Match", "\"stale-etag\"")
+            header("If-None-Match", requireNotNull(response.getHeader("ETag")))
+        }.andExpect { status { isNotModified() } }
+        assertEquals(response.contentAsByteArray.size.toLong(), requireNotNull(response.getHeader("Content-Length")).toLong())
 
         assertThrows(TutorialMediaInUseException::class.java) { media.delete(asset.id) }
         tutorials.rollbackTutorial(tutorial.tutorial.id, 1)
@@ -472,6 +478,42 @@ class TutorialLifecycleIT : AbstractIntegrationTest() {
             releaseWinner.countDown()
             winning.get(45, TimeUnit.SECONDS)
             waiting.get(45, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test
+    fun `concurrent category reorder and row-locking status update serialize without deadlock`() {
+        val first = tutorials.createCategory("alpha").category
+        val second = tutorials.createCategory("beta").category
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(5) { iteration ->
+                val start = CountDownLatch(1)
+                val order = if (iteration % 2 == 0) {
+                    listOf(ReorderItem(second.id, 0), ReorderItem(first.id, 1))
+                } else {
+                    listOf(ReorderItem(first.id, 0), ReorderItem(second.id, 1))
+                }
+                val reorderFuture = pool.submit(
+                    Runnable {
+                        assertTrue(start.await(5, TimeUnit.SECONDS))
+                        tutorials.reorderCategories(order)
+                    },
+                )
+                val archiveFuture = pool.submit(
+                    Runnable {
+                        assertTrue(start.await(5, TimeUnit.SECONDS))
+                        tutorials.archiveCategory(first.id)
+                        tutorials.restoreCategory(first.id)
+                    },
+                )
+                start.countDown()
+                reorderFuture.get(15, TimeUnit.SECONDS)
+                archiveFuture.get(15, TimeUnit.SECONDS)
+            }
+        } finally {
+            pool.shutdownNow()
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS))
         }
     }
 

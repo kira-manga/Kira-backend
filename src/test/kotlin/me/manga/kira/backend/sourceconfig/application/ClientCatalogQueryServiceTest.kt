@@ -60,12 +60,13 @@ class ClientCatalogQueryServiceTest {
 
         clearInvocations(fixture.documents, fixture.catalogs)
         assertSame(fixture.baseline.manifest, query.manifestForClient(null))
-        verify(fixture.documents).findByRevision(102)
-        verify(fixture.catalogs).findByRevision(102)
+        verify(fixture.documents).latestPointer()
         verify(fixture.documents).findByRevision(100)
         verify(fixture.catalogs).findByRevision(100)
         verify(fixture.documents, never()).findByRevision(101)
         verify(fixture.catalogs, never()).findByRevision(101)
+        verify(fixture.documents, never()).findByRevision(102)
+        verify(fixture.catalogs, never()).findByRevision(102)
     }
 
     @Test
@@ -103,16 +104,19 @@ class ClientCatalogQueryServiceTest {
     }
 
     @Test
-    fun `missing or corrupt actual pointer pair refuses baseline clients after successful startup`() {
+    fun `missing or corrupt current pointer pair refuses current clients without blocking unaffected baseline pin`() {
         val query = fixture.query()
         query.validateStartup()
         fixture.documentRows.remove(102)
-        assertUnavailable { query.documentForClient(null) }
+        assertUnavailable { query.documentForClient(listOf("9.0.2")) }
+        assertSame(fixture.baseline.document, query.documentForClient(null))
         fixture.documentRows[102] = fixture.current.document
         fixture.manifestRows.remove(102)
-        assertUnavailable { query.documentMetaForClient(null) }
+        assertUnavailable { query.documentMetaForClient(listOf("9.0.2")) }
+        assertSame(fixture.baseline.document, query.documentMetaForClient(null))
         fixture.manifestRows[102] = fixture.current.manifest.copy(manifestJson = "synthetic_PRIVATE_corruption")
-        assertUnavailable { query.manifestForClient(null) }
+        assertUnavailable { query.manifestForClient(listOf("9.0.2")) }
+        assertSame(fixture.baseline.manifest, query.manifestForClient(null))
     }
 
     @Test

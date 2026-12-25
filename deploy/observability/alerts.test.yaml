@@ -329,3 +329,196 @@ tests:
     alert_rule_test:
       - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: []}
       - {eval_time: 5m, alertname: KiraPublicationFailures, exp_alerts: []}
+
+  - name: backend_unavailable_fires_after_two_minutes_down
+    input_series:
+      - series: 'up{job="kira-backend",instance="pod-1"}'
+        values: '0x5'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: KiraBackendUnavailable, exp_alerts: []}
+      - eval_time: 2m
+        alertname: KiraBackendUnavailable
+        exp_alerts:
+          - exp_labels: {job: kira-backend, instance: pod-1, severity: critical}
+            exp_annotations: {summary: "Kira backend is unavailable"}
+
+  - name: backend_unavailable_silent_when_up
+    input_series:
+      - series: 'up{job="kira-backend",instance="pod-1"}'
+        values: '1x5'
+    alert_rule_test:
+      - {eval_time: 5m, alertname: KiraBackendUnavailable, exp_alerts: []}
+
+  - name: backend_high_error_rate_fires_above_five_percent
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/sources",status="500"}'
+        values: '0+10x15'
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/sources",status="200"}'
+        values: '0+90x15'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: KiraBackendHighErrorRate, exp_alerts: []}
+      - eval_time: 11m
+        alertname: KiraBackendHighErrorRate
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Kira backend 5xx rate exceeds 5%"}
+
+  - name: backend_high_error_rate_silent_below_threshold
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/sources",status="500"}'
+        values: '0+1x15'
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/sources",status="200"}'
+        values: '0+99x15'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: KiraBackendHighErrorRate, exp_alerts: []}
+
+  - name: backend_high_latency_fires_when_p95_exceeds_one_second
+    input_series:
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="0.05"}'
+        values: '0x15'
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="0.1"}'
+        values: '0x15'
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="0.25"}'
+        values: '0x15'
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="0.5"}'
+        values: '0x15'
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="1.0"}'
+        values: '0x15'
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="2.5"}'
+        values: '0+10x15'
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="5.0"}'
+        values: '0+10x15'
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="+Inf"}'
+        values: '0+10x15'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: KiraBackendHighLatency, exp_alerts: []}
+      - eval_time: 11m
+        alertname: KiraBackendHighLatency
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Kira backend p95 latency exceeds one second"}
+
+  - name: backend_high_latency_silent_when_p95_within_slo
+    input_series:
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="0.5"}'
+        values: '0+10x15'
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="1.0"}'
+        values: '0+10x15'
+      - series: 'http_server_requests_seconds_bucket{job="kira-backend",le="+Inf"}'
+        values: '0+10x15'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: KiraBackendHighLatency, exp_alerts: []}
+
+  - name: database_pool_exhaustion_fires_over_ninety_percent
+    input_series:
+      - series: 'hikaricp_connections_active{job="kira-backend",instance="pod-1"}'
+        values: '10x8'
+      - series: 'hikaricp_connections_max{job="kira-backend",instance="pod-1"}'
+        values: '10x8'
+    alert_rule_test:
+      - {eval_time: 4m, alertname: KiraDatabasePoolExhaustion, exp_alerts: []}
+      - eval_time: 5m
+        alertname: KiraDatabasePoolExhaustion
+        exp_alerts:
+          - exp_labels: {job: kira-backend, instance: pod-1, severity: critical}
+            exp_annotations: {summary: "Kira database pool is over 90% utilized"}
+
+  - name: database_pool_exhaustion_silent_at_or_below_ninety_percent
+    input_series:
+      - series: 'hikaricp_connections_active{job="kira-backend",instance="pod-1"}'
+        values: '9x8'
+      - series: 'hikaricp_connections_max{job="kira-backend",instance="pod-1"}'
+        values: '10x8'
+    alert_rule_test:
+      - {eval_time: 7m, alertname: KiraDatabasePoolExhaustion, exp_alerts: []}
+
+  - name: migration_failed_fires_after_one_minute
+    input_series:
+      - series: 'kube_job_status_failed{namespace="kira",job_name="kira-backend-migrate-v1"}'
+        values: '1x4'
+    alert_rule_test:
+      - {eval_time: 0m, alertname: KiraMigrationFailed, exp_alerts: []}
+      - eval_time: 1m
+        alertname: KiraMigrationFailed
+        exp_alerts:
+          - exp_labels: {namespace: kira, job_name: kira-backend-migrate-v1, severity: critical}
+            exp_annotations: {summary: "Kira Flyway migration Job failed"}
+
+  - name: authentication_throttle_spike_fires_above_threshold
+    input_series:
+      - series: 'kira_auth_throttle_events_total{job="kira-backend",outcome="blocked"}'
+        values: '0+120x15'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: KiraAuthenticationThrottleSpike, exp_alerts: []}
+      - eval_time: 11m
+        alertname: KiraAuthenticationThrottleSpike
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Authentication throttling is elevated"}
+
+  - name: completion_queue_saturated_fires_after_two_minutes
+    input_series:
+      - series: 'kira_completion_queue_remaining{job="kira-backend",instance="pod-1"}'
+        values: '0x5'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: KiraCompletionQueueSaturated, exp_alerts: []}
+      - eval_time: 2m
+        alertname: KiraCompletionQueueSaturated
+        exp_alerts:
+          - exp_labels: {job: kira-backend, instance: pod-1, severity: warning}
+            exp_annotations: {summary: "Completion provider queue is saturated"}
+
+  - name: completion_quota_spike_fires_above_threshold
+    input_series:
+      - series: 'kira_completion_admission_events_total{job="kira-backend",outcome="completion_concurrency_limit"}'
+        values: '0+60x15'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: KiraCompletionQuotaSpike, exp_alerts: []}
+      - eval_time: 11m
+        alertname: KiraCompletionQuotaSpike
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Completion admission rejections are elevated"}
+
+  - name: completion_coordination_errors_fires_on_coordination_unavailable
+    input_series:
+      - series: 'kira_completion_admission_events_total{job="kira-backend",outcome="coordination_unavailable"}'
+        values: '0 1 1 1'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: KiraCompletionCoordinationErrors, exp_alerts: []}
+      - eval_time: 2m
+        alertname: KiraCompletionCoordinationErrors
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Completion admission coordination failures or unconfirmed releases detected"}
+
+  - name: completion_coordination_errors_fires_on_release_unconfirmed
+    input_series:
+      - series: 'kira_completion_admission_events_total{job="kira-backend",outcome="release_unconfirmed"}'
+        values: '0 1 1 1'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: KiraCompletionCoordinationErrors, exp_alerts: []}
+      - eval_time: 2m
+        alertname: KiraCompletionCoordinationErrors
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Completion admission coordination failures or unconfirmed releases detected"}
+
+  - name: completion_coordination_errors_ignores_ordinary_quota_outcomes
+    input_series:
+      - series: 'kira_completion_admission_events_total{job="kira-backend",outcome="completion_concurrency_limit"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: KiraCompletionCoordinationErrors, exp_alerts: []}
+
+  - name: import_failures_fires_on_5xx
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/sources/import-bundled",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraImportFailures, exp_alerts: []}
+      - eval_time: 3m
+        alertname: KiraImportFailures
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Bundled source imports are failing"}

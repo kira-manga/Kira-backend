@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
 import me.manga.kira.backend.completion.domain.CompletionOutcome
 import me.manga.kira.backend.completion.domain.InvalidProviderResponseException
+import me.manga.kira.backend.completion.domain.ProviderUnavailableException
 import me.manga.kira.backend.completion.infrastructure.HttpCompletionProvider
 import me.manga.kira.backend.config.KiraCompletionProperties
 import org.junit.jupiter.api.AfterEach
@@ -17,6 +18,9 @@ import org.springframework.test.util.ReflectionTestUtils
 import java.net.InetSocketAddress
 import java.net.http.HttpClient
 import java.nio.charset.StandardCharsets
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Supplier
 
@@ -67,6 +71,43 @@ class HttpCompletionProviderTest {
     }
 
     @Test
+    fun `truncated response body IOException maps to ProviderUnavailableException`() {
+        server.createContext("/complete") { exchange ->
+            exchange.sendResponseHeaders(200, 1024L)
+            exchange.responseBody.write("{\"result\":\"partial".toByteArray(StandardCharsets.UTF_8))
+            exchange.responseBody.flush()
+            exchange.close()
+        }
+
+        val provider = provider(maxResultLength = 100)
+        try {
+            assertThrows<ProviderUnavailableException> { provider.complete("prompt", "model") }
+        } finally {
+            provider.shutdown()
+        }
+    }
+
+    @Test
+    fun `stalled response body times out within configured timeout and maps to ProviderUnavailableException`() {
+        val release = CountDownLatch(1)
+        server.createContext("/complete") { exchange ->
+            exchange.sendResponseHeaders(200, 1024L)
+            exchange.responseBody.write("{\"result\":\"".toByteArray(StandardCharsets.UTF_8))
+            exchange.responseBody.flush()
+            release.await(5, TimeUnit.SECONDS)
+            exchange.close()
+        }
+
+        val provider = provider(maxResultLength = 100, timeout = Duration.ofMillis(300))
+        try {
+            assertThrows<ProviderUnavailableException> { provider.complete("prompt", "model") }
+        } finally {
+            release.countDown()
+            provider.shutdown()
+        }
+    }
+
+    @Test
     fun `bean is registered only when completions are enabled with http provider and closes client on destroy`() {
         val runner =
             ApplicationContextRunner()
@@ -90,11 +131,12 @@ class HttpCompletionProviderTest {
         assertTrue(httpClient.isTerminated, "context shutdown must invoke @PreDestroy and close HttpClient")
     }
 
-    private fun provider(maxResultLength: Int): HttpCompletionProvider = HttpCompletionProvider(
+    private fun provider(maxResultLength: Int, timeout: Duration = Duration.ofSeconds(5)): HttpCompletionProvider = HttpCompletionProvider(
         KiraCompletionProperties(
             endpoint = "http://127.0.0.1:${server.address.port}/complete",
             apiKey = "unit-test-provider-key",
             maxResultLength = maxResultLength,
+            timeout = timeout,
         ),
         ObjectMapper(),
     )

@@ -1,11 +1,15 @@
 package me.manga.kira.backend.common
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.MediaType
+import org.springframework.security.access.AccessDeniedException
+import org.springframework.security.authentication.BadCredentialsException
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.post
@@ -97,6 +101,16 @@ class GlobalExceptionHandlerTest {
         assertEquals(409, response.statusCode.value())
         assertEquals("DATA_INTEGRITY_CONFLICT", response.body?.errors?.single()?.code)
         assertTrue(response.body?.detail?.contains("secret SQL detail") == false)
+    }
+
+    @Test
+    fun `security exceptions are rethrown for Spring Security handling`() {
+        val handler = GlobalExceptionHandler()
+        val denied = AccessDeniedException("forbidden")
+        val auth = BadCredentialsException("unauthenticated")
+
+        assertSame(denied, assertThrows(AccessDeniedException::class.java) { handler.handleAccessDenied(denied) })
+        assertSame(auth, assertThrows(BadCredentialsException::class.java) { handler.handleAuthentication(auth) })
     }
 }
 

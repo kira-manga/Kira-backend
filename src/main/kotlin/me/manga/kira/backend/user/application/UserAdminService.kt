@@ -11,8 +11,10 @@ import me.manga.kira.backend.user.domain.User
 import me.manga.kira.backend.user.domain.UserNotFoundException
 import me.manga.kira.backend.user.domain.UserRepository
 import org.slf4j.LoggerFactory
+import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 
 /**
@@ -30,16 +32,22 @@ class UserAdminService(
     private val securityState: SecurityStateRepository,
     private val userService: UserService,
     private val passwordPolicy: PasswordPolicy,
-    private val passwordEncoder: org.springframework.security.crypto.password.PasswordEncoder,
+    private val passwordEncoder: PasswordEncoder,
     private val currentUser: CurrentUser,
     private val audit: AuditService,
+    private val transactions: TransactionTemplate,
 ) {
     /** Admin-create a user with an explicit role (prod onboarding path — PLAN §4.4). */
-    @Transactional
     fun createUser(email: String, rawPassword: String, role: Role): User {
-        val user = userService.createUser(email, rawPassword, role)
+        val prepared = userService.prepareUserCreation(email, rawPassword)
+        val user = checkNotNull(
+            transactions.execute {
+                val created = userService.persistPreparedUser(prepared.normalizedEmail, prepared.passwordHash, role)
+                audit.record(AuditAction.USER_CREATED, AuditService.ENTITY_USER, created.id.toString(), mapOf("role" to role.name))
+                created
+            },
+        )
         log.info("Admin created user id={} role={} actor={}", user.id, role, actor())
-        audit.record(AuditAction.USER_CREATED, AuditService.ENTITY_USER, user.id.toString(), mapOf("role" to role.name))
         return user
     }
 
@@ -75,16 +83,17 @@ class UserAdminService(
         audit.record(AuditAction.USER_DISABLED, AuditService.ENTITY_USER, id.toString())
     }
 
-    /** Explicit admin password reset (PLAN §4.4). Policy-checked; the new password is never logged. */
-    @Transactional
+    /** Explicit admin password reset (PLAN §4.4). Policy-checked; hashing stays outside the DB transaction. */
     fun resetPassword(id: UUID, newRawPassword: String) {
         val user = users.findById(id) ?: throw UserNotFoundException()
         passwordPolicy.validate(newRawPassword)
         val hash = checkNotNull(passwordEncoder.encode(newRawPassword)) { "Password encoding failed." }
-        users.updatePasswordHash(user.id, hash)
+        transactions.executeWithoutResult {
+            users.updatePasswordHash(user.id, hash)
+            // Never the password — actor + target only (PLAN §4.4/§6).
+            audit.record(AuditAction.USER_PASSWORD_RESET, AuditService.ENTITY_USER, id.toString())
+        }
         log.info("User password reset id={} actor={}", id, actor())
-        // Never the password — actor + target only (PLAN §4.4/§6).
-        audit.record(AuditAction.USER_PASSWORD_RESET, AuditService.ENTITY_USER, id.toString())
     }
 
     private fun actor(): String = currentUser.getOrNull()?.id?.toString() ?: "system"

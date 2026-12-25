@@ -15,8 +15,4 @@ resources:
   - ingress-editor-draft.yaml
   - pod-disruption-budget.yaml
   - network-policy.yaml
-labels:
-  - includeSelectors: true
-    pairs:
-      app.kubernetes.io/name: kira-backend
-      app.kubernetes.io/part-of: kira
+  - network-policy-migration.yaml

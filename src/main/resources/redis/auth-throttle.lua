@@ -119,27 +119,29 @@ if not completing then
     local missing = 0
     for _, b in ipairs(targets) do if not b.indexed then missing = missing + 1 end end
     local needed = redis.call('ZCARD', KEYS[1]) + missing - maxEntries
-    -- The bounded pre-read is not eviction authority. Revalidate membership, exact score and protection.
-    local candidates = {}
-    for i = 1, candidateCount do
-        local b = readBucket(targetCount + i)
-        if not b then return -1 end
-        local expectedScore = integer(ARGV[11 + i])
-        if not expectedScore then return -1 end
-        local protected = b.live > 0 or b.blockedUntil > now or
-            (b.kind == 'registration' and b.count >= registrationCap and b.windowStart + registrationWindow > now)
-        if not excluded[b.meta] and b.indexed and b.score == expectedScore and not protected then
-            candidates[#candidates + 1] = b
-            excluded[b.meta] = true
+    if needed > 0 then
+        -- The bounded pre-read is not eviction authority. Revalidate membership, exact score and protection.
+        local candidates = {}
+        for i = 1, candidateCount do
+            local b = readBucket(targetCount + i)
+            if not b then return -1 end
+            local expectedScore = integer(ARGV[11 + i])
+            if not expectedScore then return -1 end
+            local protected = b.live > 0 or b.blockedUntil > now or
+                (b.kind == 'registration' and b.count >= registrationCap and b.windowStart + registrationWindow > now)
+            if not excluded[b.meta] and b.indexed and b.score == expectedScore and not protected then
+                candidates[#candidates + 1] = b
+                excluded[b.meta] = true
+            end
         end
-    end
-    -- Pre-read ordering is score, then lexical metadata key. Expired candidates take precedence.
-    for _, deadFirst in ipairs({ true, false }) do
-        for _, b in ipairs(candidates) do
-            if (not b.exists or b.expiresAt <= now) == deadFirst and #victims < needed then victims[#victims + 1] = b end
+        -- Pre-read ordering is score, then lexical metadata key. Expired candidates take precedence.
+        for _, deadFirst in ipairs({ true, false }) do
+            for _, b in ipairs(candidates) do
+                if (not b.exists or b.expiresAt <= now) == deadFirst and #victims < needed then victims[#victims + 1] = b end
+            end
         end
+        if #victims < needed then return 5000 end
     end
-    if #victims < needed then return 5000 end
 end
 
 -- Compute and validate all outcome fields/deadlines before the first write (Lua errors do not roll back).

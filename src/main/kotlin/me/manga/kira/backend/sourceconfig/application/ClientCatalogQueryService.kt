@@ -10,8 +10,9 @@ import me.manga.kira.backend.sourceconfig.domain.PublishedSourceCatalog
 import me.manga.kira.backend.sourceconfig.domain.PublishedSourceCatalogRepository
 import org.springframework.context.annotation.Lazy
 import org.springframework.stereotype.Service
-import org.springframework.transaction.annotation.Isolation
-import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.support.TransactionTemplate
 
 /** Client-only reads. Existing admin/latest queries and immutable source-artifact reads remain independent. */
 @Service
@@ -21,57 +22,78 @@ class ClientCatalogQueryService(
     private val documents: PublishedDocumentRepository,
     private val catalogs: PublishedSourceCatalogRepository,
     private val verifier: StoredCatalogPairVerifier,
+    transactionManager: PlatformTransactionManager? = null,
 ) {
     private val selection = ClientCatalogSelection(config)
+    private val readOnlyTransactions = transactionManager?.let {
+        TransactionTemplate(it).apply {
+            isReadOnly = true
+            isolationLevel = TransactionDefinition.ISOLATION_REPEATABLE_READ
+        }
+    }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun documentForClient(appVersions: List<String>?): PublishedDocument? {
         if (selection.enabled) return selectedPair(appVersions).document
         validateLegacyVersion(appVersions)
-        return documents.latestPointer()?.let(documents::findByRevision)
+        return readOnlyRepeatableRead { documents.latestPointer()?.let(documents::findByRevision) }
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun documentMetaForClient(appVersions: List<String>?): PublishedDocument? = if (selection.enabled) {
         selectedPair(appVersions).document
     } else {
-        documents.latestPointer()?.let(documents::findByRevision)
+        readOnlyRepeatableRead { documents.latestPointer()?.let(documents::findByRevision) }
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun manifestForClient(appVersions: List<String>?): PublishedSourceCatalog? = if (selection.enabled) {
         selectedPair(appVersions).manifest
     } else {
-        documents.latestPointer()?.let(catalogs::findByRevision)
+        readOnlyRepeatableRead { documents.latestPointer()?.let(catalogs::findByRevision) }
     }
 
-    /** Existing startup runner invokes this through the transaction proxy; reads repeat pointer/selected-pair checks. */
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    /** Startup reads every configured pin and the current pointer in one snapshot, then verifies signatures outside DB. */
     fun validateStartup() {
         if (!selection.enabled) return
         guarded {
-            val current = checkedCurrent()
-            selection.pins.filter { it.revision != current.document.documentRevision }.forEach { readPair(it.revision, it) }
+            val loaded = readOnlyRepeatableRead {
+                val pointer = validatedPointer()
+                val currentPin = selection.pins.firstOrNull { it.revision == pointer }
+                val targets = listOf(pointer to currentPin) +
+                    selection.pins.filter { it.revision != pointer }.map { it.revision to it }
+                targets.map { (revision, pin) -> LoadedCatalogPair(loadPair(revision), revision, pin) }
+            }
+            loaded.forEach { verifier.verify(it.pair, it.revision, it.pin) }
         }
     }
 
     private fun selectedPair(appVersions: List<String>?): StoredCatalogPair = guarded {
-        val current = checkedCurrent()
-        val pin = selection.pinFor(appVersions)
-        if (pin == null || pin.revision == current.document.documentRevision) current else readPair(pin.revision, pin)
+        val loaded = readOnlyRepeatableRead {
+            val pointer = validatedPointer()
+            val pin = selection.pinFor(appVersions)
+            val targetRevision = pin?.revision ?: pointer
+            val targetPin = pin ?: selection.pins.firstOrNull { it.revision == pointer }
+            LoadedCatalogPair(loadPair(targetRevision), targetRevision, targetPin)
+        }
+        verifier.verify(loaded.pair, loaded.revision, loaded.pin)
+        loaded.pair
     }
 
-    private fun checkedCurrent(): StoredCatalogPair {
+    private fun validatedPointer(): Long {
         val pointer = checkNotNull(documents.latestPointer())
         check(pointer > 0 && selection.pins.all { it.revision <= pointer })
-        return readPair(pointer, selection.pins.firstOrNull { it.revision == pointer })
+        return pointer
     }
 
-    private fun readPair(revision: Long, pin: SnapshotPin?): StoredCatalogPair {
-        val pair = StoredCatalogPair(checkNotNull(documents.findByRevision(revision)), checkNotNull(catalogs.findByRevision(revision)))
-        verifier.verify(pair, revision, pin)
-        return pair
+    private fun loadPair(revision: Long): StoredCatalogPair =
+        StoredCatalogPair(checkNotNull(documents.findByRevision(revision)), checkNotNull(catalogs.findByRevision(revision)))
+
+    private fun <T> readOnlyRepeatableRead(block: () -> T): T = if (readOnlyTransactions != null) {
+        @Suppress("UNCHECKED_CAST")
+        readOnlyTransactions.execute { block() } as T
+    } else {
+        block()
     }
+
+    private data class LoadedCatalogPair(val pair: StoredCatalogPair, val revision: Long, val pin: SnapshotPin?)
 
     private fun <T> guarded(read: () -> T): T = try {
         read()

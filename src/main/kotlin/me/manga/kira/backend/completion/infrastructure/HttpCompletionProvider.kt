@@ -12,11 +12,17 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Conditional
 import org.springframework.context.annotation.ConfigurationCondition.ConfigurationPhase
 import org.springframework.stereotype.Component
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.ByteBuffer
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.Flow
 
 /**
  * Production provider adapter for a small HTTPS JSON contract: POST `{model,prompt}` and accept a
@@ -47,35 +53,93 @@ class HttpCompletionProvider(private val properties: KiraCompletionProperties, p
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body))
                 .build()
+        val maxBytes = maxResponseBytes()
+        val bodyHandler = HttpResponse.BodyHandler { info ->
+            if (info.statusCode() in 200..299) {
+                BoundedBytesSubscriber(maxBytes)
+            } else {
+                HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.discarding()) { BoundedBody.Ignored }
+            }
+        }
         val started = System.nanoTime()
         val response = try {
-            client.send(request, HttpResponse.BodyHandlers.ofInputStream())
+            client.send(request, bodyHandler)
         } catch (ex: InterruptedException) {
             Thread.currentThread().interrupt()
             throw ProviderUnavailableException("provider call interrupted", ex)
-        } catch (ex: java.io.IOException) {
+        } catch (ex: IOException) {
             throw ProviderUnavailableException("provider transport unavailable", ex)
         }
-        response.body().use { stream ->
-            if (response.statusCode() == 429 || response.statusCode() >= 500) {
-                throw ProviderUnavailableException("provider temporarily unavailable")
-            }
-            if (response.statusCode() !in 200..299) {
-                return CompletionOutcome.Failure("provider rejected the request")
-            }
-            val bounded = stream.readNBytes(maxResponseBytes() + 1)
-            if (bounded.size > maxResponseBytes()) throw InvalidProviderResponseException("provider response exceeded the configured bound")
-            val result = runCatching { objectMapper.readTree(bounded).path("result").takeIf { it.isTextual }?.asText() }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: throw InvalidProviderResponseException("provider response did not contain a textual result")
-            return CompletionOutcome.Success(result, elapsedMs(started))
+        if (response.statusCode() == 429 || response.statusCode() >= 500) {
+            throw ProviderUnavailableException("provider temporarily unavailable")
         }
+        if (response.statusCode() !in 200..299) {
+            return CompletionOutcome.Failure("provider rejected the request")
+        }
+        val bounded = extractBoundedBytes(response.body())
+        val result = runCatching { objectMapper.readTree(bounded).path("result").takeIf { it.isTextual }?.asText() }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: throw InvalidProviderResponseException("provider response did not contain a textual result")
+        return CompletionOutcome.Success(result, elapsedMs(started))
+    }
+
+    private fun extractBoundedBytes(received: BoundedBody): ByteArray = when (received) {
+        is BoundedBody.Bytes -> received.data
+        BoundedBody.TooLarge -> throw InvalidProviderResponseException("provider response exceeded the configured bound")
+        BoundedBody.Ignored -> throw InvalidProviderResponseException("provider response did not contain a textual result")
     }
 
     private fun maxResponseBytes(): Int = (properties.maxResultLength.toLong() * UTF8_MAX_BYTES_PER_CHAR + JSON_OVERHEAD_BYTES)
         .coerceAtMost(MAX_RESPONSE_BYTES.toLong())
         .toInt()
+
+    private sealed interface BoundedBody {
+        class Bytes(val data: ByteArray) : BoundedBody
+        data object TooLarge : BoundedBody
+        data object Ignored : BoundedBody
+    }
+
+    private class BoundedBytesSubscriber(private val maxBytes: Int) : HttpResponse.BodySubscriber<BoundedBody> {
+        private val result = CompletableFuture<BoundedBody>()
+        private val buffer = ByteArrayOutputStream()
+        private var subscription: Flow.Subscription? = null
+
+        override fun getBody(): CompletionStage<BoundedBody> = result
+
+        override fun onSubscribe(subscription: Flow.Subscription) {
+            this.subscription = subscription
+            subscription.request(1)
+        }
+
+        override fun onNext(items: List<ByteBuffer>) {
+            if (result.isDone) return
+            for (item in items) {
+                val remaining = item.remaining()
+                if (remaining == 0) continue
+                val allowed = maxBytes - buffer.size()
+                if (remaining > allowed) {
+                    subscription?.cancel()
+                    result.complete(BoundedBody.TooLarge)
+                    return
+                }
+                val chunk = ByteArray(remaining)
+                item.get(chunk)
+                buffer.write(chunk)
+            }
+            subscription?.request(1)
+        }
+
+        override fun onError(throwable: Throwable) {
+            result.completeExceptionally(throwable)
+        }
+
+        override fun onComplete() {
+            if (!result.isDone) {
+                result.complete(BoundedBody.Bytes(buffer.toByteArray()))
+            }
+        }
+    }
 
     internal class EnabledCondition : AllNestedConditions(ConfigurationPhase.PARSE_CONFIGURATION) {
         @ConditionalOnProperty(prefix = "kira.completion", name = ["enabled"], havingValue = "true")

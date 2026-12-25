@@ -100,13 +100,13 @@ for _ in $(seq 1 45); do
     break
   fi
   if [[ $(docker inspect --format '{{.State.Running}}' "$database") != true ]]; then
-    docker logs "$database" >&2
+    docker logs "$database" 2>&1 | redact_stream >&2 || true
     exit 1
   fi
   sleep 1
 done
 if [[ $database_ready != true ]]; then
-  docker logs "$database" >&2
+  docker logs "$database" 2>&1 | redact_stream >&2 || true
   echo "disposable PostgreSQL did not complete initialization" >&2
   exit 1
 fi
@@ -169,12 +169,12 @@ for _ in $(seq 1 60); do
     exit 0
   fi
   if [[ $(docker inspect --format '{{.State.Running}}' "$application") != true ]]; then
-    docker logs "$application" >&2
+    docker logs "$application" 2>&1 | redact_stream >&2 || true
     exit 1
   fi
   sleep 2
 done
 
-docker logs "$application" >&2
+docker logs "$application" 2>&1 | redact_stream >&2 || true
 echo "production-profile container did not become ready" >&2
 exit 1

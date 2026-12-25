@@ -15,14 +15,19 @@ import me.manga.kira.backend.tutorial.domain.TutorialMediaStorageException
 import me.manga.kira.backend.tutorial.domain.TutorialRepository
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 
 @Service
 class TutorialMediaReconciliationService(
     private val repository: TutorialRepository,
     private val storage: TutorialMediaStorage,
     private val properties: KiraTutorialProperties,
+    private val transactions: TransactionTemplate,
 ) {
-    @Transactional(readOnly = true)
+    private val readOnlyTransactions = TransactionTemplate(requireNotNull(transactions.transactionManager)).apply {
+        isReadOnly = true
+    }
+
     fun inspect(): MediaReconciliationReport = scan(null)
 
     @Transactional(rollbackFor = [Exception::class])
@@ -39,7 +44,11 @@ class TutorialMediaReconciliationService(
         transaction?.let(repository::verifyMediaLock)
         // This MUST be a separate fresh READ_COMMITTED statement AFTER the fixed inventory.
         // Overflow cannot authorize any deletion, including candidates absent from this prefix.
-        val observedRows = repository.listMedia(limit + 1)
+        val observedRows = if (transaction != null) {
+            repository.listMedia(limit + 1)
+        } else {
+            checkNotNull(readOnlyTransactions.execute { repository.listMedia(limit + 1) })
+        }
         val rowsComplete = observedRows.size <= limit
         val rows = observedRows.take(limit)
         val findings = inventory.issues.map { MediaReconciliationFinding(it) }.toMutableList()

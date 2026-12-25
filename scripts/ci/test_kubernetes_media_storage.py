@@ -170,7 +170,16 @@ def resource_index(documents):
         require(all(type(v) is str and bool(v) for v in (document.get("apiVersion"), kind, name)),
                 "RESOURCE_IDENTITY", "explicit apiVersion, kind and name required")
         require(type(namespace) is str, "RESOURCE_IDENTITY", "namespace must be a string")
-        if kind in {"Deployment", "ConfigMap", "PersistentVolumeClaim", "PodDisruptionBudget", "Ingress"}:
+        if kind in {
+            "Deployment",
+            "ConfigMap",
+            "PersistentVolumeClaim",
+            "PodDisruptionBudget",
+            "Ingress",
+            "Service",
+            "Job",
+            "NetworkPolicy",
+        }:
             require(bool(namespace), "RESOURCE_IDENTITY", "relevant rendered resources need explicit namespaces")
         key = (kind, namespace, name)
         require(key not in index, "RESOURCE_DUPLICATE", "duplicate kind/namespace/name")
@@ -186,6 +195,9 @@ def resource(index, kind, namespace, name):
         "PersistentVolumeClaim": "v1",
         "PodDisruptionBudget": "policy/v1",
         "Ingress": "networking.k8s.io/v1",
+        "Service": "v1",
+        "Job": "batch/v1",
+        "NetworkPolicy": "networking.k8s.io/v1",
     }
     exact(index[key]["apiVersion"], expected_api[kind], "RESOURCE_IDENTITY", "unexpected resource API")
     return index[key]
@@ -432,6 +444,79 @@ def check_ingresses(index, namespace):
         exact(actual_paths, expected["paths"], "INGRESS_PATHS", "ingress paths must match backend body-limit routes")
 
 
+def labels_match(selector_map, pod_labels):
+    return bool(selector_map) and all(same(pod_labels.get(k), v) for k, v in selector_map.items())
+
+
+def check_migration_isolation(deployment, index, namespace):
+    service = resource(index, "Service", namespace, "kira-backend")
+    pdb = resource(index, "PodDisruptionBudget", namespace, "kira-backend")
+    job = resource(index, "Job", namespace, "kira-backend-migrate")
+    api_netpol = resource(index, "NetworkPolicy", namespace, "kira-backend")
+    mig_netpol = resource(index, "NetworkPolicy", namespace, "kira-backend-migrate")
+
+    api_labels = mapping(mapping(deployment["spec"]["template"].get("metadata"), "TOPOLOGY").get("labels"), "TOPOLOGY")
+    job_template = mapping(mapping(job.get("spec"), "MIGRATION").get("template"), "MIGRATION")
+    job_labels = mapping(mapping(job_template.get("metadata"), "MIGRATION").get("labels"), "MIGRATION")
+    job_pod = mapping(job_template.get("spec"), "MIGRATION")
+
+    service_selector = mapping(mapping(service.get("spec"), "SERVICE").get("selector"), "SERVICE")
+    pdb_selector = mapping(mapping(mapping(pdb.get("spec"), "PDB").get("selector"), "PDB").get("matchLabels"), "PDB")
+    api_netpol_selector = mapping(
+        mapping(mapping(api_netpol.get("spec"), "NETPOL").get("podSelector"), "NETPOL").get("matchLabels"), "NETPOL"
+    )
+    mig_netpol_selector = mapping(
+        mapping(mapping(mig_netpol.get("spec"), "NETPOL").get("podSelector"), "NETPOL").get("matchLabels"), "NETPOL"
+    )
+
+    require(labels_match(service_selector, api_labels), "SERVICE", "Service selector must match backend pod labels")
+    require(
+        not labels_match(service_selector, job_labels),
+        "MIGRATION_ISOLATION",
+        "Service selector must not match Job/kira-backend-migrate pod labels",
+    )
+    require(
+        not labels_match(pdb_selector, job_labels),
+        "MIGRATION_ISOLATION",
+        "PDB selector must not match Job/kira-backend-migrate pod labels",
+    )
+    require(labels_match(api_netpol_selector, api_labels), "NETPOL", "API NetworkPolicy must match backend pod labels")
+    require(
+        not labels_match(api_netpol_selector, job_labels),
+        "MIGRATION_ISOLATION",
+        "API NetworkPolicy must not match Job/kira-backend-migrate pod labels",
+    )
+    require(
+        labels_match(mig_netpol_selector, job_labels),
+        "NETPOL",
+        "Migration NetworkPolicy must match Job/kira-backend-migrate pod labels",
+    )
+    require(
+        not labels_match(mig_netpol_selector, api_labels),
+        "MIGRATION_ISOLATION",
+        "Migration NetworkPolicy must not match backend pod labels",
+    )
+
+    exact(job_pod.get("serviceAccountName"), "kira-backend", "MIGRATION_SECURITY", "migration Job requires serviceAccountName")
+    exact(job_pod.get("automountServiceAccountToken"), False, "MIGRATION_SECURITY", "migration Job must not mount SA token")
+    exact(
+        job_pod.get("securityContext"),
+        {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001, "seccompProfile": {"type": "RuntimeDefault"}},
+        "MIGRATION_SECURITY",
+        "migration Job requires explicit non-root UID/GID securityContext",
+    )
+    job_volumes = named_entries(job_pod.get("volumes", []), "MIGRATION_VOLUME")
+    job_containers = named_entries(job_pod.get("containers", []), "MIGRATION_CONTAINER")
+    require(job_containers.keys() == {"migrate"}, "MIGRATION_CONTAINER", "exactly one migrate container required")
+    job_mounts = named_entries(job_containers["migrate"].get("volumeMounts", []), "MIGRATION_MOUNT")
+    tmp_mounts = [m for m in job_mounts.values() if same(m.get("mountPath"), "/tmp")]
+    require(len(tmp_mounts) == 1, "MIGRATION_MOUNT", "migration Job requires /tmp emptyDir mount")
+    exact(tmp_mounts[0].get("readOnly", False), False, "MIGRATION_MOUNT", "migration /tmp mount must be writable")
+    tmp_vol = job_volumes.get(tmp_mounts[0]["name"])
+    require(tmp_vol is not None and tmp_vol.keys() == {"name", "emptyDir"}, "MIGRATION_VOLUME", "migration /tmp requires emptyDir")
+    exact(tmp_vol["emptyDir"], {"sizeLimit": "64Mi"}, "MIGRATION_VOLUME", "migration /tmp emptyDir must be bounded to 64Mi")
+
+
 def check_documents(documents, mode):
     require(mode in (TEMPLATE_ONLY, RESOLVED_CONFIG), "MODE", "explicit supported policy mode required")
     index = resource_index(documents)
@@ -458,6 +543,7 @@ def check_documents(documents, mode):
     check_topology_security(deployment, pod, container, index, namespace)
     check_mounts(pod, container, index, namespace, mode)
     check_ingresses(index, namespace)
+    check_migration_isolation(deployment, index, namespace)
 
 
 class PolicyUnitTests(unittest.TestCase):
@@ -532,6 +618,16 @@ class PolicyUnitTests(unittest.TestCase):
                 for marker in markers:
                     self.assertIn(marker, raw)
 
+    def test_base_kustomization_registers_migration_network_policy_without_overwriting_job_name(self):
+        k8s_base = Path(__file__).resolve().parents[2] / "deploy" / "kubernetes" / "base"
+        kustomization = (k8s_base / "kustomization.yaml").read_text(encoding="utf-8")
+        self.assertIn("- network-policy-migration.yaml", kustomization)
+        self.assertNotIn("app.kubernetes.io/name: kira-backend", kustomization)
+        migration_job = (k8s_base / "migration-job.yaml").read_text(encoding="utf-8")
+        self.assertIn("app.kubernetes.io/name: kira-backend-migrate", migration_job)
+        self.assertIn("serviceAccountName: kira-backend", migration_job)
+        self.assertIn("sizeLimit: 64Mi", migration_job)
+
 
 def rendered_suite(baseline):
     """Defined only for the explicit pinned-parser invocation, never skipped at discovery."""
@@ -549,6 +645,10 @@ def rendered_suite(baseline):
                 "config": selected("ConfigMap", "kira-backend-config"),
                 "pvc": selected("PersistentVolumeClaim", CLAIM_NAME),
                 "pdb": selected("PodDisruptionBudget", "kira-backend"),
+                "service": selected("Service", "kira-backend"),
+                "migration_job": selected("Job", "kira-backend-migrate"),
+                "api_netpol": selected("NetworkPolicy", "kira-backend"),
+                "migration_netpol": selected("NetworkPolicy", "kira-backend-migrate"),
                 "ingress": selected("Ingress", "kira-backend"),
                 "ingress_import": selected("Ingress", "kira-backend-import"),
                 "ingress_preview": selected("Ingress", "kira-backend-source-preview"),
@@ -807,6 +907,30 @@ def rendered_suite(baseline):
             self.reject(
                 lambda d, p: p["ingress_draft"]["spec"]["rules"][0]["http"]["paths"][0].update(pathType="Exact"),
                 "INGRESS_PATHS",
+            )
+
+        def test_migration_job_isolated_from_service_pdb_and_api_network_policy(self):
+            self.reject(
+                lambda d, p: p["migration_job"]["spec"]["template"]["metadata"]["labels"].update(
+                    {"app.kubernetes.io/name": "kira-backend"}
+                ),
+                "MIGRATION_ISOLATION",
+            )
+            self.reject(
+                lambda d, p: p["migration_job"]["spec"]["template"]["metadata"]["labels"].update(
+                    {"app.kubernetes.io/name": "kira-backend", "app.kubernetes.io/component": "api"}
+                ),
+                "MIGRATION_ISOLATION",
+            )
+            self.reject(
+                lambda d, p: p["migration_job"]["spec"]["template"]["spec"].pop("serviceAccountName"),
+                "MIGRATION_SECURITY",
+            )
+            self.reject(
+                lambda d, p: p["migration_job"]["spec"]["template"]["spec"]["volumes"][0]["emptyDir"].update(
+                    sizeLimit="128Mi"
+                ),
+                "MIGRATION_VOLUME",
             )
 
     return unittest.TestSuite([
