@@ -447,7 +447,7 @@ tests:
   - name: authentication_throttle_spike_fires_above_threshold
     input_series:
       - series: 'kira_auth_throttle_events_total{job="kira-backend",outcome="blocked"}'
-        values: '0+120x15'
+        values: '0+240x15'
     alert_rule_test:
       - {eval_time: 10m, alertname: KiraAuthenticationThrottleSpike, exp_alerts: []}
       - eval_time: 11m
@@ -471,7 +471,7 @@ tests:
   - name: completion_quota_spike_fires_above_threshold
     input_series:
       - series: 'kira_completion_admission_events_total{job="kira-backend",outcome="completion_concurrency_limit"}'
-        values: '0+60x15'
+        values: '0+120x15'
     alert_rule_test:
       - {eval_time: 10m, alertname: KiraCompletionQuotaSpike, exp_alerts: []}
       - eval_time: 11m

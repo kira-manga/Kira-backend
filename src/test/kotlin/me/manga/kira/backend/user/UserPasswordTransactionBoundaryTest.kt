@@ -1,6 +1,7 @@
 package me.manga.kira.backend.user
 
 import me.manga.kira.backend.audit.application.AuditService
+import me.manga.kira.backend.audit.domain.AuditRepository
 import me.manga.kira.backend.security.CurrentUser
 import me.manga.kira.backend.user.application.PasswordPolicy
 import me.manga.kira.backend.user.application.UserAdminService
@@ -21,14 +22,17 @@ import org.springframework.transaction.support.AbstractPlatformTransactionManage
 import org.springframework.transaction.support.DefaultTransactionStatus
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 
 class UserPasswordTransactionBoundaryTest {
     private val users = mock(UserRepository::class.java)
     private val securityState = mock(SecurityStateRepository::class.java)
     private val encoder = mock(PasswordEncoder::class.java)
-    private val audit = mock(AuditService::class.java)
+    private val auditRepository = mock(AuditRepository::class.java)
+    private val audit = AuditService(auditRepository, CurrentUser(), Clock.fixed(Instant.EPOCH, ZoneOffset.UTC))
     private val transactions = TransactionTemplate(FixtureTransactions())
     private val userService = UserService(users, encoder, PasswordPolicy(), transactions)
     private val adminService = UserAdminService(

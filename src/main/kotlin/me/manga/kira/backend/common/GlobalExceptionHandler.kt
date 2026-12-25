@@ -171,14 +171,10 @@ class GlobalExceptionHandler {
         problem(HttpStatus.NOT_FOUND, "The requested resource was not found.", emptyList())
 
     @ExceptionHandler(AccessDeniedException::class)
-    fun handleAccessDenied(ex: AccessDeniedException): ResponseEntity<ApiError> {
-        throw ex
-    }
+    fun handleAccessDenied(ex: AccessDeniedException): ResponseEntity<ApiError> = throw ex
 
     @ExceptionHandler(AuthenticationException::class)
-    fun handleAuthentication(ex: AuthenticationException): ResponseEntity<ApiError> {
-        throw ex
-    }
+    fun handleAuthentication(ex: AuthenticationException): ResponseEntity<ApiError> = throw ex
 
     @ExceptionHandler(Exception::class)
     fun handleUnexpected(ex: Exception): ResponseEntity<ApiError> {
