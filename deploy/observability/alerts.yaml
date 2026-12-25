@@ -55,10 +55,10 @@ groups:
 
       - alert: KiraPublicationFailures
         expr: |
-          sum(rate(http_server_requests_seconds_count{job="kira-backend",uri=~".*/publish|.*/rollback",status=~"5.."}[10m])) > 0
+          sum(rate(http_server_requests_seconds_count{job="kira-backend",uri=~".*/(publish|rollback|apply|operational-mode|republish|disable|enable|retire|remove|reconcile)",status=~"5.."}[10m])) > 0
         for: 2m
         labels: {severity: critical}
-        annotations: {summary: "Source publication or rollback is failing"}
+        annotations: {summary: "Source publication or catalog mutation is failing"}
 
       - alert: KiraImportFailures
         expr: |

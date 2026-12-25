@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
+import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.web.multipart.MultipartFile
 import java.awt.Color
 import java.awt.image.BufferedImage
@@ -37,8 +38,8 @@ class TutorialMediaService(
     private val currentUser: CurrentUser,
     private val audit: AuditService,
     private val clock: Clock,
+    private val transactions: TransactionTemplate,
 ) {
-    @Transactional(rollbackFor = [Exception::class])
     fun upload(file: MultipartFile): StoredMedia {
         val raw = file.inputStream.use { it.readNBytes(MAX_BYTES + 1) }
         if (raw.size > MAX_BYTES) throw PayloadTooLargeException("tutorial media must not exceed 4 MiB.")
@@ -46,27 +47,33 @@ class TutorialMediaService(
         val decoded = decode(raw, format)
         val encoded = encode(decoded.image, format)
         if (encoded.size > MAX_BYTES) throw PayloadTooLargeException("sanitized tutorial media must not exceed 4 MiB.")
-        val transaction = repository.acquireMediaLock()
         val id = UUID.randomUUID()
         val extension = if (format == ImageFormat.PNG) "png" else "jpg"
         val filename = "$id.$extension"
-        val media = StoredMedia(
-            id, filename, format.contentType, encoded.size.toLong(), decoded.width, decoded.height,
-            Sha256.hex(encoded), published = false, currentUser.getOrNull()?.id, clock.instant(),
+        val checksum = Sha256.hex(encoded)
+        val createdBy = currentUser.getOrNull()?.id
+        return checkNotNull(
+            transactions.execute {
+                val transaction = repository.acquireMediaLock()
+                val media = StoredMedia(
+                    id, filename, format.contentType, encoded.size.toLong(), decoded.width, decoded.height,
+                    checksum, published = false, createdBy, clock.instant(),
+                )
+                repository.verifyMediaLock(transaction)
+                storage.installNew(media, encoded)
+                repository.verifyMediaLock(transaction)
+                repository.createMedia(media)
+                audit.record(
+                    AuditAction.TUTORIAL_MEDIA_UPLOADED,
+                    AuditService.ENTITY_TUTORIAL_MEDIA,
+                    id.toString(),
+                    mapOf("sha256" to media.sha256, "bytes" to media.byteSize),
+                )
+                // Neither a proxy exception nor UNKNOWN completion proves rollback. Rowless files are
+                // deliberately left for locked reconciliation; no destructive compensation belongs here.
+                media
+            },
         )
-        repository.verifyMediaLock(transaction)
-        storage.installNew(media, encoded)
-        repository.verifyMediaLock(transaction)
-        repository.createMedia(media)
-        audit.record(
-            AuditAction.TUTORIAL_MEDIA_UPLOADED,
-            AuditService.ENTITY_TUTORIAL_MEDIA,
-            id.toString(),
-            mapOf("sha256" to media.sha256, "bytes" to media.byteSize),
-        )
-        // Neither a proxy exception nor UNKNOWN completion proves rollback. Rowless files are
-        // deliberately left for locked reconciliation; no destructive compensation belongs here.
-        return media
     }
 
     @Transactional(readOnly = true)

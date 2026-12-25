@@ -5,6 +5,8 @@ import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.MeterRegistry
 import me.manga.kira.backend.completion.application.BoundedCompletionExecutor
 import org.springframework.stereotype.Component
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Low-cardinality service metrics; no user, source, prompt, model, token, or request identifiers. */
@@ -25,7 +27,19 @@ class KiraMetrics(private val registry: MeterRegistry) {
     }
 
     fun publication(outcome: String) {
-        counter("kira.source.publication.events", "outcome", outcome).increment()
+        if (TransactionSynchronizationManager.isActualTransactionActive() &&
+            TransactionSynchronizationManager.isSynchronizationActive()
+        ) {
+            TransactionSynchronizationManager.registerSynchronization(
+                object : TransactionSynchronization {
+                    override fun afterCommit() {
+                        counter("kira.source.publication.events", "outcome", outcome).increment()
+                    }
+                },
+            )
+        } else {
+            counter("kira.source.publication.events", "outcome", outcome).increment()
+        }
     }
 
     fun bundledImport(outcome: String) {

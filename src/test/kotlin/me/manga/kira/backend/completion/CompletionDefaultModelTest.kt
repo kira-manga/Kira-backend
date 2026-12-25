@@ -99,7 +99,7 @@ class CompletionDefaultModelTest {
     @Test
     fun `disabled service startup needs no model provider credentials or collaborators`() {
         ApplicationContextRunner()
-            .withUserConfiguration(CompletionService::class.java)
+            .withUserConfiguration(CompletionService::class.java, HttpCompletionProvider::class.java)
             .withPropertyValues("kira.completion.enabled=false")
             .run { context ->
                 assertNull(context.startupFailure)

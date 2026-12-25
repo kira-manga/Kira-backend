@@ -1,0 +1,149 @@
+package me.manga.kira.backend.sourceconfig.api
+
+import kotlinx.coroutines.runBlocking
+import me.manga.kira.backend.common.exception.GatewayTimeoutException
+import me.manga.kira.backend.common.exception.ServiceUnavailableException
+import me.manga.kira.backend.common.exception.ValidationFailedException
+import me.manga.kira.backend.sourceconfig.SourceConfigFixtures
+import me.manga.kira.backend.sourceconfig.parsing.SourceConfigParser
+import me.manga.kira.backend.sourceconfig.validation.ValidationCodes
+import me.manga.kira.backend.sourceconfig.validation.rules.ComplexityRules
+import me.manga.kira.source.contracts.SourceEngineResult
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
+import org.junit.jupiter.api.assertThrows
+import java.time.Duration
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+@Timeout(10)
+class SourcePreviewControllerTest {
+    @Test
+    fun `preview rejects over-complex source before invoking the engine`() {
+        val headers = (1..(ComplexityRules.MAX_COLLECTION_ENTRIES + 1)).associate { "X-Header-$it" to "v" }
+        val complex = SourceConfigFixtures.validGenericSource("OverComplex").copy(headers = headers)
+        val invoked = AtomicBoolean(false)
+        val executor = Executors.newSingleThreadExecutor()
+        val controller =
+            SourcePreviewController(
+                timeout = Duration.ofSeconds(1),
+                executor = executor,
+                executeEngine = { _, _ ->
+                    invoked.set(true)
+                    SourcePreviewController.PreviewExecution(SourceEngineResult.Success(emptyList<Any>()), null)
+                },
+            )
+        try {
+            val failure =
+                assertThrows<ValidationFailedException> {
+                    runBlocking {
+                        controller.preview(
+                            SourcePreviewRequest(
+                                sourceJson = SourceConfigParser.canonicalSource(complex),
+                                operation = "home",
+                            ),
+                        )
+                    }
+                }
+            assertEquals(422, failure.status.value())
+            assertTrue(failure.errors.any { it.code == ValidationCodes.SOURCE_COMPLEXITY_EXCEEDED })
+            assertFalse(invoked.get())
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun `preview cancels worker task and returns 504 on timeout`() {
+        val started = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "test-preview-timeout").apply { isDaemon = true }
+        }
+        val controller =
+            SourcePreviewController(
+                timeout = Duration.ofMillis(100),
+                executor = executor,
+                executeEngine = { _, _ ->
+                    started.countDown()
+                    try {
+                        Thread.sleep(5_000)
+                    } catch (_: InterruptedException) {
+                        interrupted.countDown()
+                        Thread.currentThread().interrupt()
+                    }
+                    SourcePreviewController.PreviewExecution(SourceEngineResult.Success(emptyList<Any>()), null)
+                },
+            )
+        try {
+            val source = SourceConfigFixtures.validGenericSource("SlowPreview")
+            val failure =
+                assertThrows<GatewayTimeoutException> {
+                    runBlocking {
+                        controller.preview(
+                            SourcePreviewRequest(
+                                sourceJson = SourceConfigParser.canonicalSource(source),
+                                operation = "home",
+                            ),
+                        )
+                    }
+                }
+            assertEquals(504, failure.status.value())
+            assertEquals("PREVIEW_TIMEOUT", failure.code)
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            assertTrue(interrupted.await(2, TimeUnit.SECONDS), "timed-out preview worker must be cancelled")
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun `preview returns 503 when bounded executor capacity is exhausted`() {
+        val release = CountDownLatch(1)
+        val executor =
+            ThreadPoolExecutor(
+                1,
+                1,
+                0L,
+                TimeUnit.MILLISECONDS,
+                ArrayBlockingQueue(1),
+                ThreadPoolExecutor.AbortPolicy(),
+            )
+        val controller =
+            SourcePreviewController(
+                timeout = Duration.ofSeconds(1),
+                executor = executor,
+                executeEngine = { _, _ ->
+                    SourcePreviewController.PreviewExecution(SourceEngineResult.Success(emptyList<Any>()), null)
+                },
+            )
+        try {
+            executor.submit { release.await(5, TimeUnit.SECONDS) }
+            executor.submit { release.await(5, TimeUnit.SECONDS) }
+            val source = SourceConfigFixtures.validGenericSource("SaturatedPreview")
+            val failure =
+                assertThrows<ServiceUnavailableException> {
+                    runBlocking {
+                        controller.preview(
+                            SourcePreviewRequest(
+                                sourceJson = SourceConfigParser.canonicalSource(source),
+                                operation = "home",
+                            ),
+                        )
+                    }
+                }
+            assertEquals(503, failure.status.value())
+            assertEquals("PREVIEW_CAPACITY_EXHAUSTED", failure.code)
+        } finally {
+            release.countDown()
+            controller.shutdown()
+        }
+    }
+}

@@ -15,7 +15,9 @@ import me.manga.kira.backend.user.domain.Role
 import me.manga.kira.backend.user.domain.User
 import me.manga.kira.backend.user.domain.UserRepository
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.mockito.Mockito.doAnswer
@@ -29,6 +31,11 @@ import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder
 import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException
+import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.support.AbstractPlatformTransactionManager
+import org.springframework.transaction.support.DefaultTransactionStatus
+import org.springframework.transaction.support.TransactionSynchronizationManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -194,13 +201,86 @@ class AuthAttemptCallerTest {
         DbUserJwtAuthenticationConverter(users).convert(current) // Positive control: generation6 is current.
     }
 
+    @Test
+    fun `step-up runs throttle and password verification outside DB transactions`() {
+        val observed = mutableListOf<Pair<String, Boolean>>()
+        doAnswer {
+            observed += "findById" to TransactionSynchronizationManager.isActualTransactionActive()
+            user
+        }.`when`(users).findById(user.id)
+        doAnswer {
+            observed += "matches" to TransactionSynchronizationManager.isActualTransactionActive()
+            true
+        }.`when`(encoder).matches(PASSWORD, user.passwordHash)
+        val recordingGrants = object : AdminStepUpGrantRepository {
+            override fun deleteExpiredOrUsed(at: Instant) {
+                observed += "deleteExpiredOrUsed" to TransactionSynchronizationManager.isActualTransactionActive()
+            }
+
+            override fun create(grant: NewAdminStepUpGrant) {
+                observed += "create" to TransactionSynchronizationManager.isActualTransactionActive()
+            }
+
+            override fun consume(userId: UUID, tokenHash: String, scope: String, usedAt: Instant): Boolean = false
+        }
+        val throttle = object : AuthThrottle {
+            override fun beginLoginAttempt(normalizedEmail: String, clientIp: String): AuthLoginAttempt {
+                observed += "beginLoginAttempt" to TransactionSynchronizationManager.isActualTransactionActive()
+                return AuthLoginAttempt {
+                    observed += "complete" to TransactionSynchronizationManager.isActualTransactionActive()
+                }
+            }
+
+            override fun checkRegistrationAllowed(clientIp: String) = Unit
+        }
+        val transactions = TransactionTemplate(FixtureTransactions())
+        val issued = AdminStepUpService(
+            users,
+            encoder,
+            recordingGrants,
+            throttle,
+            KiraAdminStudioProperties(),
+            clock,
+            transactions,
+        ).issue(user.id, PASSWORD, IP)
+
+        assertTrue(issued.token.isNotBlank())
+        assertFalse(TransactionSynchronizationManager.isActualTransactionActive())
+        assertEquals(
+            listOf(
+                "findById" to true,
+                "beginLoginAttempt" to false,
+                "matches" to false,
+                "complete" to false,
+                "deleteExpiredOrUsed" to true,
+                "create" to true,
+            ),
+            observed,
+        )
+    }
+
     private fun call(throttle: AuthThrottle, stepUp: Boolean) {
         if (stepUp) {
-            AdminStepUpService(users, encoder, grants, throttle, KiraAdminStudioProperties(), clock).issue(user.id, PASSWORD, IP)
+            AdminStepUpService(
+                users,
+                encoder,
+                grants,
+                throttle,
+                KiraAdminStudioProperties(),
+                clock,
+                TransactionTemplate(FixtureTransactions()),
+            ).issue(user.id, PASSWORD, IP)
         } else {
             val userService = UserService(users, encoder, mock(PasswordPolicy::class.java))
             AuthService(users, userService, CredentialVerifier(encoder), tokens, throttle, KiraAuthProperties(), audit).login(EMAIL, PASSWORD, IP)
         }
+    }
+
+    private class FixtureTransactions : AbstractPlatformTransactionManager() {
+        override fun doGetTransaction(): Any = Any()
+        override fun doBegin(transaction: Any, definition: TransactionDefinition) = Unit
+        override fun doCommit(status: DefaultTransactionStatus) = Unit
+        override fun doRollback(status: DefaultTransactionStatus) = Unit
     }
 
     private fun memory() = AuthThrottleService(

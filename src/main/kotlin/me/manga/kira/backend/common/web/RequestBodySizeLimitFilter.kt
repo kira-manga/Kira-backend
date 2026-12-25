@@ -15,7 +15,9 @@ import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.InputStreamReader
 import java.nio.charset.Charset
+import java.nio.charset.IllegalCharsetNameException
 import java.nio.charset.StandardCharsets
+import java.nio.charset.UnsupportedCharsetException
 
 /**
  * Enforces the HTTP body-size contract before MVC/Jackson/strict source parsing. The normal cap is
@@ -97,9 +99,20 @@ class RequestBodySizeLimitFilter(private val objectMapper: ObjectMapper) : OnceP
         override fun getReader(): BufferedReader = BufferedReader(
             InputStreamReader(
                 inputStream,
-                characterEncoding?.let(Charset::forName) ?: StandardCharsets.UTF_8,
+                resolveCharset(characterEncoding),
             ),
         )
+
+        private fun resolveCharset(encoding: String?): Charset {
+            if (encoding.isNullOrBlank()) return StandardCharsets.UTF_8
+            return try {
+                Charset.forName(encoding)
+            } catch (_: IllegalCharsetNameException) {
+                StandardCharsets.UTF_8
+            } catch (_: UnsupportedCharsetException) {
+                StandardCharsets.UTF_8
+            }
+        }
 
         override fun getContentLength(): Int = body.size
 

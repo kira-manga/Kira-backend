@@ -8,6 +8,7 @@ import me.manga.kira.backend.user.domain.UserRepository
 import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.Instant
@@ -28,10 +29,10 @@ class AdminStepUpService(
     private val throttle: AuthThrottle,
     private val properties: KiraAdminStudioProperties,
     private val clock: Clock,
+    private val transactions: TransactionTemplate,
 ) {
-    @Transactional
     fun issue(userId: UUID, rawPassword: String, clientIp: String): IssuedAdminStepUp {
-        val user = users.findById(userId)
+        val user = transactions.execute { users.findById(userId) }
         val identity = user?.email ?: userId.toString()
         return throttle.beginLoginAttempt(identity, clientIp).use { attempt ->
             val accepted =
@@ -50,8 +51,7 @@ class AdminStepUpService(
             val now = clock.instant()
             val expiresAt = now.plus(properties.stepUpTtl)
             val token = ByteArray(TOKEN_BYTES).also(random::nextBytes).let(encoder::encodeToString)
-            grants.deleteExpiredOrUsed(now)
-            grants.create(
+            val grant =
                 NewAdminStepUpGrant(
                     id = UUID.randomUUID(),
                     userId = userId,
@@ -59,8 +59,11 @@ class AdminStepUpService(
                     scope = SOURCE_ADMIN_MUTATION_SCOPE,
                     createdAt = now,
                     expiresAt = expiresAt,
-                ),
-            )
+                )
+            transactions.executeWithoutResult {
+                grants.deleteExpiredOrUsed(now)
+                grants.create(grant)
+            }
             IssuedAdminStepUp(token, expiresAt)
         }
     }

@@ -9,11 +9,16 @@ import me.manga.kira.backend.config.KiraCompletionProperties
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.springframework.boot.test.context.runner.ApplicationContextRunner
+import org.springframework.test.util.ReflectionTestUtils
 import java.net.InetSocketAddress
+import java.net.http.HttpClient
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicReference
+import java.util.function.Supplier
 
 class HttpCompletionProviderTest {
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { it.start() }
@@ -33,13 +38,16 @@ class HttpCompletionProviderTest {
             exchange.responseBody.use { it.write(response) }
         }
         val provider = provider(maxResultLength = 100)
+        try {
+            val outcome = provider.complete("sensitive prompt", "model-1") as CompletionOutcome.Success
 
-        val outcome = provider.complete("sensitive prompt", "model-1") as CompletionOutcome.Success
-
-        assertEquals("provider answer", outcome.result)
-        assertEquals("Bearer unit-test-provider-key", authorization.get())
-        assertEquals("model-1", ObjectMapper().readTree(requestBody.get()).path("model").asText())
-        assertFalse(requestBody.get().contains("unit-test-provider-key"))
+            assertEquals("provider answer", outcome.result)
+            assertEquals("Bearer unit-test-provider-key", authorization.get())
+            assertEquals("model-1", ObjectMapper().readTree(requestBody.get()).path("model").asText())
+            assertFalse(requestBody.get().contains("unit-test-provider-key"))
+        } finally {
+            provider.shutdown()
+        }
     }
 
     @Test
@@ -50,7 +58,36 @@ class HttpCompletionProviderTest {
             exchange.responseBody.use { it.write(response) }
         }
 
-        assertThrows<InvalidProviderResponseException> { provider(maxResultLength = 1).complete("prompt", "model") }
+        val provider = provider(maxResultLength = 1)
+        try {
+            assertThrows<InvalidProviderResponseException> { provider.complete("prompt", "model") }
+        } finally {
+            provider.shutdown()
+        }
+    }
+
+    @Test
+    fun `bean is registered only when completions are enabled with http provider and closes client on destroy`() {
+        val runner =
+            ApplicationContextRunner()
+                .withBean(KiraCompletionProperties::class.java, Supplier { KiraCompletionProperties() })
+                .withBean(ObjectMapper::class.java, Supplier { ObjectMapper() })
+                .withUserConfiguration(HttpCompletionProvider::class.java)
+
+        runner.withPropertyValues("kira.completion.enabled=false").run { context ->
+            assertTrue(context.getBeansOfType(HttpCompletionProvider::class.java).isEmpty())
+        }
+        runner.withPropertyValues("kira.completion.enabled=true", "kira.completion.provider=echo").run { context ->
+            assertTrue(context.getBeansOfType(HttpCompletionProvider::class.java).isEmpty())
+        }
+
+        lateinit var httpClient: HttpClient
+        runner.withPropertyValues("kira.completion.enabled=true").run { context ->
+            val bean = context.getBean(HttpCompletionProvider::class.java)
+            httpClient = ReflectionTestUtils.getField(bean, "client") as HttpClient
+            assertFalse(httpClient.isTerminated)
+        }
+        assertTrue(httpClient.isTerminated, "context shutdown must invoke @PreDestroy and close HttpClient")
     }
 
     private fun provider(maxResultLength: Int): HttpCompletionProvider = HttpCompletionProvider(

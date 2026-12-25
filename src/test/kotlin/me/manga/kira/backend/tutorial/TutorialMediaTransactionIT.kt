@@ -33,6 +33,32 @@ import java.util.UUID
 /** No test-managed rollback transaction: each call reaches the real proxy's physical commit. */
 class TutorialMediaTransactionIT : TutorialMediaIntegrationSupport() {
     @Test
+    fun `upload reads and decodes image outside any DB transaction before locking`() = withMediaApplication { app ->
+        var txActiveDuringRead: Boolean? = null
+        var txActiveDuringLock: Boolean? = null
+        val png = mediaPng()
+        val file = object : MockMultipartFile("file", "fixture.png", "image/png", png) {
+            override fun getInputStream() = super.getInputStream().also {
+                txActiveDuringRead = TransactionSynchronizationManager.isActualTransactionActive()
+            }
+        }
+        val repository = object : TutorialRepository by app.repository {
+            override fun acquireMediaLock() = app.repository.acquireMediaLock().also {
+                txActiveDuringLock = TransactionSynchronizationManager.isActualTransactionActive()
+            }
+        }
+        val media = app.mediaUsing(repository = repository)
+
+        val stored = media.upload(file)
+
+        assertEquals(false, txActiveDuringRead, "reading and ImageIO decode/encode must run outside DB transaction")
+        assertEquals(true, txActiveDuringLock, "lock acquisition and persistence must run inside DB transaction")
+        assertFalse(TransactionSynchronizationManager.isActualTransactionActive())
+        assertEquals(app.persistedMedia(stored), app.repository.findMedia(stored.id))
+        assertStoredBytes(stored)
+    }
+
+    @Test
     fun `upload deferred database rejection happens after target return without destructive file compensation`() = withMediaApplication { app ->
         rejectAtCommit(app, "INSERT")
         lateinit var provisional: StoredMedia

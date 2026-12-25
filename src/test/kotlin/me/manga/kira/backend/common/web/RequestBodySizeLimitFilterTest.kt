@@ -4,12 +4,15 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import jakarta.servlet.FilterChain
 import jakarta.servlet.ServletInputStream
 import jakarta.servlet.http.HttpServletRequest
+import me.manga.kira.backend.config.WebDiagnosticsConfig
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
+import java.nio.charset.StandardCharsets
 
 class RequestBodySizeLimitFilterTest {
     private val filter = RequestBodySizeLimitFilter(ObjectMapper().findAndRegisterModules())
@@ -295,6 +298,42 @@ class RequestBodySizeLimitFilterTest {
 
             assertEquals(413, response.status)
             assertTrue(response.contentAsString.contains("256 KiB"))
+        }
+    }
+
+    @Test
+    fun `body size filter is registered after Spring Security and AuthenticatedMdcFilter`() {
+        val config = WebDiagnosticsConfig()
+        val diagnosticsOrder = config.requestDiagnosticsFilter().order
+        val authenticatedMdcOrder = config.authenticatedMdcFilter().order
+        val bodyLimitOrder = config.requestBodySizeLimitFilter(ObjectMapper()).order
+
+        assertTrue(diagnosticsOrder < SecurityFilterProperties.DEFAULT_FILTER_ORDER)
+        assertEquals(SecurityFilterProperties.DEFAULT_FILTER_ORDER + 1, authenticatedMdcOrder)
+        assertEquals(SecurityFilterProperties.DEFAULT_FILTER_ORDER + 2, bodyLimitOrder)
+    }
+
+    @Test
+    fun `cached body reader falls back to UTF-8 on unsupported or illegal charset names`() {
+        val text = "caf\u00e9"
+        val body = text.toByteArray(StandardCharsets.UTF_8)
+        listOf("X-No-Such-Charset", "bad charset!@#").forEach { invalidCharset ->
+            val request =
+                MockHttpServletRequest("POST", "/api/v1/auth/login").apply {
+                    characterEncoding = invalidCharset
+                    setContent(body)
+                }
+            val response = MockHttpServletResponse()
+            var read = ""
+
+            filter.doFilter(
+                request,
+                response,
+                FilterChain { wrapped, _ -> read = (wrapped as HttpServletRequest).reader.readText() },
+            )
+
+            assertEquals(200, response.status)
+            assertEquals(text, read)
         }
     }
 

@@ -26,3 +26,17 @@ spec:
                 name: kira-backend
                 port:
                   name: http
+          - path: /api/v1/admin/source-catalog-v2/cutover/import-bundled
+            pathType: Exact
+            backend:
+              service:
+                name: kira-backend
+                port:
+                  name: http
+          - path: /api/v1/admin/tutorial-media
+            pathType: Exact
+            backend:
+              service:
+                name: kira-backend
+                port:
+                  name: http

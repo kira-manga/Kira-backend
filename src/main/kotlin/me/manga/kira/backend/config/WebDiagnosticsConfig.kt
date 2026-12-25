@@ -18,7 +18,9 @@ import org.springframework.core.Ordered
  *    for security-layer logs too and the access-log line captures the final status even for
  *    security-rejected requests.
  *  - [AuthenticatedMdcFilter] runs just **after** the security chain, so it can read the
- *    authenticated principal and add `userId`/`role` to the MDC (PLAN §6). Both filters are
+ *    authenticated principal and add `userId`/`role` to the MDC (PLAN §6).
+ *  - [RequestBodySizeLimitFilter] runs after [AuthenticatedMdcFilter], so unauthenticated callers
+ *    receive 401 before any 1–5 MiB request body is buffered on the heap. All three filters are
  *    instantiated here (not `@Component`s) to avoid Boot double-registering them.
  */
 @Configuration
@@ -33,8 +35,9 @@ class WebDiagnosticsConfig {
     @Bean
     fun requestBodySizeLimitFilter(objectMapper: ObjectMapper): FilterRegistrationBean<RequestBodySizeLimitFilter> =
         FilterRegistrationBean(RequestBodySizeLimitFilter(objectMapper)).apply {
-            // Keep request-id/access logging outermost, then reject oversized bodies before security/MVC.
-            order = Ordered.HIGHEST_PRECEDENCE + 1
+            // Run after Spring Security and AuthenticatedMdcFilter so unauthenticated callers
+            // receive 401 before any 1–5 MiB request body is buffered on the heap.
+            order = SecurityFilterProperties.DEFAULT_FILTER_ORDER + 2
             addUrlPatterns("/*")
         }
 

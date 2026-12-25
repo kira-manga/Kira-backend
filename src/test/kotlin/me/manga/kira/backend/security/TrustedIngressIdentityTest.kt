@@ -23,6 +23,10 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.security.crypto.password.PasswordEncoder
+import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.support.AbstractPlatformTransactionManager
+import org.springframework.transaction.support.DefaultTransactionStatus
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
 import java.util.UUID
 
@@ -165,6 +169,14 @@ class TrustedIngressIdentityTest {
                 throttle,
                 KiraAdminStudioProperties(),
                 clock,
+                TransactionTemplate(
+                    object : AbstractPlatformTransactionManager() {
+                        override fun doGetTransaction(): Any = Any()
+                        override fun doBegin(transaction: Any, definition: TransactionDefinition) = Unit
+                        override fun doCommit(status: DefaultTransactionStatus) = Unit
+                        override fun doRollback(status: DefaultTransactionStatus) = Unit
+                    },
+                ),
             ),
             resolver,
         )

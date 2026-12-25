@@ -45,6 +45,9 @@ class TooManyRequestsException(detail: String, code: String = "TOO_MANY_REQUESTS
 class ServiceUnavailableException(detail: String, code: String = "SERVICE_UNAVAILABLE", val retryAfterSeconds: Long = 5) :
     ApiException(HttpStatus.SERVICE_UNAVAILABLE, code, detail)
 
+/** 504 — a bounded server-side execution exceeded its wall-clock deadline. */
+class GatewayTimeoutException(detail: String, code: String = "GATEWAY_TIMEOUT") : ApiException(HttpStatus.GATEWAY_TIMEOUT, code, detail)
+
 /**
  * 413 — the request body exceeds the endpoint's size limit (PLAN §4.5). The `import-bundled` endpoint
  * caps the body at 5 MiB (the §4.5 default elsewhere is 256 KB); an over-limit body is one consistent
