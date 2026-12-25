@@ -57,7 +57,7 @@ class SourcePreviewController internal constructor(
     constructor() : this(
         timeout = DEFAULT_TIMEOUT,
         executor = defaultExecutor(),
-        executeEngine = { config, request -> runEnginePreview(config, request) },
+        executeEngine = { config, request -> runPreview(config, request) },
     )
 
     @PreDestroy
@@ -123,6 +123,7 @@ class SourcePreviewController internal constructor(
         }
     }
 
+    @Suppress("SwallowedException")
     private fun runBounded(config: SharedSourceConfig, request: SourcePreviewRequest): PreviewExecution {
         val future =
             try {
@@ -189,10 +190,7 @@ class SourcePreviewController internal constructor(
             )
         }
 
-        private suspend fun runEnginePreview(
-            config: SharedSourceConfig,
-            request: SourcePreviewRequest,
-        ): PreviewExecution {
+        private suspend fun runPreview(config: SharedSourceConfig, request: SourcePreviewRequest): PreviewExecution {
             var generated: SourceRequest? = null
             val transport =
                 SourceTransport { outgoing ->
@@ -207,8 +205,11 @@ class SourcePreviewController internal constructor(
             val result =
                 when (request.operation) {
                     "home" -> engine.home(request.page)
+
                     "featured" -> engine.featured(request.page)
+
                     "search" -> engine.search(request.query, request.page)
+
                     else ->
                         throw BadRequestException(
                             "unsupported preview operation.",
