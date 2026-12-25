@@ -31,6 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 REPOSITORY = 'kira-manga/Kira-backend'
 REPOSITORY_ID = 1304735394
@@ -261,7 +262,7 @@ def command(argv, *, seconds=60, output=None, maximum=MAX_CONFIG, stdin=None, re
     return process.returncode if return_status else bytes(result)
 
 
-def docker_tar(path, tag, backend):
+def docker_tar(path, tag, backend, expected_id=None):
     """Single-image Docker-save profile, not a general OCI importer or layer extractor.
 
     Scan ordinary tar headers ourselves before reading any metadata: tarfile's PAX/
@@ -330,13 +331,62 @@ def docker_tar(path, tag, backend):
         keys(rootfs, 'type diff_ids')
         need(rootfs['type'] == 'layers' and type(rootfs['diff_ids']) is list
              and len(rootfs['diff_ids']) == len(layers), 'invalid image layer chain')
+        def gunzip_digest(offset, member_size, budget):
+            stream.seek(offset)
+            remaining, produced, checksum = member_size, 0, hashlib.sha256()
+            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                while remaining > 0 or decompressor.unused_data:
+                    if decompressor.eof:
+                        tail = decompressor.unused_data
+                        if not tail:
+                            tail = stream.read(min(65536, remaining))
+                            need(bool(tail), 'layer bytes/DiffID mismatch')
+                            remaining -= len(tail)
+                        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        chunk = tail
+                    else:
+                        chunk = stream.read(min(65536, remaining))
+                        need(bool(chunk), 'layer bytes/DiffID mismatch')
+                        remaining -= len(chunk)
+                    while chunk:
+                        out = decompressor.decompress(chunk, budget - produced + 1)
+                        produced += len(out)
+                        need(produced <= budget, 'layer bytes/DiffID mismatch')
+                        checksum.update(out)
+                        if decompressor.eof:
+                            chunk = decompressor.unused_data
+                            if chunk:
+                                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        else:
+                            chunk = b''
+                tail_out = decompressor.flush()
+                produced += len(tail_out)
+                need(decompressor.eof and not decompressor.unused_data
+                     and 0 < produced <= budget, 'layer bytes/DiffID mismatch')
+                checksum.update(tail_out)
+            except zlib.error:
+                raise Refused('layer bytes/DiffID mismatch') from None
+            return checksum.hexdigest(), produced
+
+        decompressed_budget = MAX_TAR
+        layer_compressed = []
         for layer, expected in zip(layers, rootfs['diff_ids']):
             image_id(expected)
-            need(layer in entries and entries[layer][2] == expected[7:]
-                 and (layer == 'blobs/sha256/' + expected[7:]
-                      or re.fullmatch(r'[0-9a-f]{64}/layer.tar', layer)), 'layer bytes/DiffID mismatch')
-        # This supported Docker-save profile carries uncompressed layer tars. Do
-        # not accept a compressed/foreign layer via an unverified alternative index.
+            need(layer in entries, 'layer bytes/DiffID mismatch')
+            offset, member_size, blob_sha = entries[layer]
+            if blob_sha == expected[7:] and (layer == 'blobs/sha256/' + expected[7:]
+                                             or re.fullmatch(r'[0-9a-f]{64}/layer.tar', layer)):
+                layer_compressed.append(False)
+            else:
+                # Docker's containerd image store exports gzip-compressed OCI layer blobs under
+                # blobs/sha256/<compressed-digest>; verify BOTH blob content addressing and the
+                # bounded streaming decompressed DiffID.
+                need(layer == 'blobs/sha256/' + blob_sha, 'layer bytes/DiffID mismatch')
+                uncompressed_sha, produced = gunzip_digest(offset, member_size, decompressed_budget)
+                need(uncompressed_sha == expected[7:], 'layer bytes/DiffID mismatch')
+                decompressed_budget -= produced
+                layer_compressed.append(True)
         platform = {'os': config.get('os'), 'architecture': config.get('architecture')}
         need(all(isinstance(x, str) and re.fullmatch(r'[a-z0-9_]{1,32}', x) for x in platform.values()),
              'invalid image platform')
@@ -349,50 +399,78 @@ def docker_tar(path, tag, backend):
 
         used = {'manifest.json', config_name, *layers}
 
+        def check_annotations(annotations):
+            need(type(annotations) is dict and len(annotations) <= 32, 'invalid OCI annotations')
+            for key, val in annotations.items():
+                need(isinstance(key, str) and isinstance(val, str)
+                     and 0 < len(key) <= 128 and len(val) <= 512
+                     and not key.startswith('vnd.docker.reference.'), 'unexpected OCI annotation')
+                if key in ('io.containerd.image.name', 'org.opencontainers.image.ref.name'):
+                    accepted = (tag, 'docker.io/library/' + tag)
+                    if key == 'org.opencontainers.image.ref.name':
+                        accepted += (tag.split(':')[1],)
+                    need(val in accepted, 'alternative tag mismatch')
+
         def descriptor(value, target, media_types, annotated=False):
-            keys(value, 'mediaType digest size', 'annotations platform' if annotated else '')
+            keys(value, 'mediaType digest size', 'annotations platform' if annotated else 'annotations')
             need(target in entries and value['digest'] == 'sha256:' + entries[target][2]
                  and integer(value['size']) == entries[target][1] and value['mediaType'] in media_types,
                  'alternative image descriptor mismatch')
             if 'platform' in value:
                 need(value['platform'] == platform, 'alternative platform mismatch')
             if 'annotations' in value:
-                annotations = value['annotations']
-                keys(annotations, '', 'io.containerd.image.name org.opencontainers.image.ref.name')
-                for key, val in annotations.items():
-                    accepted = (tag, 'docker.io/library/' + tag)
-                    if key == 'org.opencontainers.image.ref.name':
-                        accepted += (tag.split(':')[1],)
-                    need(val in accepted, 'alternative tag mismatch')
+                check_annotations(value['annotations'])
 
-        layer_types = ('application/vnd.oci.image.layer.v1.tar', 'application/vnd.docker.image.rootfs.diff.tar')
+        uncompressed_types = ('application/vnd.oci.image.layer.v1.tar', 'application/vnd.docker.image.rootfs.diff.tar')
+        compressed_types = ('application/vnd.oci.image.layer.v1.tar+gzip', 'application/vnd.docker.image.rootfs.diff.tar.gzip')
+        expected_layer_types = [compressed_types if compressed else uncompressed_types for compressed in layer_compressed]
         sources = item.get('LayerSources') or {}
         need(type(sources) is dict and set(sources) <= set(rootfs['diff_ids']), 'unexpected layer sources')
-        for layer, diff_id in zip(layers, rootfs['diff_ids']):
+        for layer, diff_id, layer_types in zip(layers, rootfs['diff_ids'], expected_layer_types):
             if diff_id in sources:
                 descriptor(sources[diff_id], layer, layer_types)
+        manifest_identity = None
         if 'index.json' in entries or 'oci-layout' in entries:
             need(document('oci-layout') == {'imageLayoutVersion': '1.0.0'}, 'unsupported OCI layout')
             index = document('index.json')
-            keys(index, 'schemaVersion manifests', 'mediaType')
+            keys(index, 'schemaVersion manifests', 'mediaType annotations')
             need(type(index['schemaVersion']) is int and index['schemaVersion'] == 2
                  and index.get('mediaType', 'application/vnd.oci.image.index.v1+json') == 'application/vnd.oci.image.index.v1+json'
                  and type(index['manifests']) is list and len(index['manifests']) == 1, 'additional OCI image subject')
+            if 'annotations' in index:
+                check_annotations(index['annotations'])
             desc = index['manifests'][0]
             image_id(desc.get('digest'))
+            manifest_identity = desc['digest']
             oci_path = 'blobs/sha256/' + desc['digest'][7:]
+            index_types = ('application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json')
             image_types = ('application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json')
-            descriptor(desc, oci_path, image_types, annotated=True)
+            descriptor(desc, oci_path, image_types + index_types, annotated=True)
             oci = document(oci_path)
-            keys(oci, 'schemaVersion config layers', 'mediaType')
+            used.update(('index.json', 'oci-layout', oci_path))
+            if desc['mediaType'] in index_types:
+                keys(oci, 'schemaVersion manifests', 'mediaType annotations')
+                need(type(oci['schemaVersion']) is int and oci['schemaVersion'] == 2
+                     and oci.get('mediaType', desc['mediaType']) == desc['mediaType']
+                     and type(oci['manifests']) is list and len(oci['manifests']) == 1, 'additional OCI image subject')
+                if 'annotations' in oci:
+                    check_annotations(oci['annotations'])
+                desc = oci['manifests'][0]
+                image_id(desc.get('digest'))
+                oci_path = 'blobs/sha256/' + desc['digest'][7:]
+                descriptor(desc, oci_path, image_types, annotated=True)
+                oci = document(oci_path)
+                used.add(oci_path)
+            keys(oci, 'schemaVersion config layers', 'mediaType annotations')
             need(type(oci['schemaVersion']) is int and oci['schemaVersion'] == 2
                  and oci.get('mediaType', desc['mediaType']) == desc['mediaType']
                  and type(oci['layers']) is list and len(oci['layers']) == len(layers), 'inconsistent OCI image')
+            if 'annotations' in oci:
+                check_annotations(oci['annotations'])
             descriptor(oci['config'], config_name,
                        ('application/vnd.oci.image.config.v1+json', 'application/vnd.docker.container.image.v1+json'))
-            for value, layer in zip(oci['layers'], layers):
+            for value, layer, layer_types in zip(oci['layers'], layers, expected_layer_types):
                 descriptor(value, layer, layer_types)
-            used.update(('index.json', 'oci-layout', oci_path))
         if 'repositories' in entries:
             repository, revision_tag = tag.split(':')
             last = layers[-1].split('/')[-1] if layers[-1].startswith('blobs/') else layers[-1].split('/')[0]
@@ -420,7 +498,16 @@ def docker_tar(path, tag, backend):
         need(len(legacy_ids) <= len(layers)
              and all(any(name.startswith(directory + '/') for name in entries) for directory in directories),
              'unreferenced image directories/configs')
-        return {'id': identity, 'tag': tag, **platform, 'revision': revision}
+        resolved_id = identity
+        if expected_id is not None:
+            expected = image_id(expected_id)
+            if expected == identity:
+                resolved_id = identity
+            elif manifest_identity is not None and expected == manifest_identity:
+                resolved_id = manifest_identity
+            else:
+                raise Refused('archive image ID mismatch')
+        return {'id': resolved_id, 'tag': tag, **platform, 'revision': revision}
 
 
 def validate_archive(archive, tag, *, backend=False, expected_id=None, expected_digest=None):
@@ -432,7 +519,7 @@ def validate_archive(archive, tag, *, backend=False, expected_id=None, expected_
             with gzip.open(archive, 'rb') as stream:
                 expanded = copy_bounded(stream, plain, MAX_TAR)
             plain.flush()
-            image = docker_tar(Path(plain.name), tag, backend)
+            image = docker_tar(Path(plain.name), tag, backend, expected_id=expected_id)
         need(expected_id is None or image['id'] == image_id(expected_id), 'archive image ID mismatch')
         return image, {**compressed, 'expanded_bytes': expanded['bytes'], 'expanded_sha256': expanded['sha256']}
 
@@ -769,7 +856,12 @@ def produce(directory, ctx):
     print('Image produce boundary: reinspect-built', flush=True)
     inspect_image(tag, identity)  # The tag saved below still identifies the smoked object.
     if ctx['event'] != 'push' or ctx['ref'] != 'refs/heads/main':
-        print('Exact-ID smoke passed; non-main/PR output is not a production candidate')
+        plain = directory / 'image.tar'
+        with plain.open('xb') as target:
+            command(['docker', 'save', tag], seconds=180, maximum=MAX_TAR, output=target)
+        docker_tar(plain, tag, True, expected_id=identity)
+        plain.unlink()
+        print('Exact-ID smoke and archive check passed; non-main/PR output is not a production candidate')
         return
     workflow_context(ctx, CI, 'push')
     need(command(['git', 'rev-parse', 'HEAD']).decode().strip() == ctx['sha'], 'producer checkout changed')
