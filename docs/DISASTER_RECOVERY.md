@@ -391,3 +391,24 @@ bounded batches, and remove obsolete schema only in a later release. If deployme
 additive migration, roll the application back while retaining the compatible schema. If a migration
 partially fails, keep traffic on the prior release, diagnose from Flyway/database logs, and ship a
 tested forward-recovery migration—never edit an applied migration or invoke `flyway clean`.
+
+### Irreversible V10 (`withheld`) / V13.2 / V13.3 rollback boundary
+
+The source-catalog V2 cutover (`V10__source_catalog_v2.sql` adding `source_configs.status = 'withheld'`
+and V2 catalog tables, plus `V13_2__source_catalog_bootstrap_state.sql` and
+`V13_3__source_catalog_reconciliation.sql` adding `document_publication_state.bootstrap_phase`) is a
+one-way compatibility boundary once any `'withheld'` row or V13.2/V13.3 state has been persisted.
+Do **not** roll the backend application back to a pre-V10 image against a post-cutover database:
+pre-V10 images cannot decode `'withheld'` (`Unknown source lifecycle status wire value: 'withheld'`)
+and do not serve V2 catalog endpoints.
+
+Current backend images run `SourceVocabularyStartupValidator` at startup before readiness turns green
+and fail closed with an `IllegalStateException` if the database contains any wire value unrecognized
+by the running binary. If recovery is required after crossing this boundary, either roll forward with
+a compatible patched image or restore an isolated pre-cutover matched PostgreSQL/media backup pair
+using the restoration procedure above.
+
+All future persisted enum / wire-vocabulary changes must follow the mandatory two-phase
+expand/contract rule: first ship a reader-compatible release (updating Kotlin enums before any writer
+can persist the new value), then expand the database `CHECK` constraint and enable writers in a
+subsequent release so every advertised rollback target can safely decode all stored wire values.
