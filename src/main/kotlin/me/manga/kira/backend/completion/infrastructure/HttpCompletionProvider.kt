@@ -1,12 +1,16 @@
 package me.manga.kira.backend.completion.infrastructure
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import jakarta.annotation.PreDestroy
 import me.manga.kira.backend.completion.domain.CompletionOutcome
 import me.manga.kira.backend.completion.domain.CompletionProvider
 import me.manga.kira.backend.completion.domain.InvalidProviderResponseException
 import me.manga.kira.backend.completion.domain.ProviderUnavailableException
 import me.manga.kira.backend.config.KiraCompletionProperties
+import org.springframework.boot.autoconfigure.condition.AllNestedConditions
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.context.annotation.Conditional
+import org.springframework.context.annotation.ConfigurationCondition.ConfigurationPhase
 import org.springframework.stereotype.Component
 import java.net.URI
 import java.net.http.HttpClient
@@ -20,10 +24,15 @@ import java.time.Duration
  * retryable provider-unavailable outcomes; other non-2xx responses are sanitized refusals.
  */
 @Component
-@ConditionalOnProperty(prefix = "kira.completion", name = ["provider"], havingValue = "http", matchIfMissing = true)
+@Conditional(HttpCompletionProvider.EnabledCondition::class)
 class HttpCompletionProvider(private val properties: KiraCompletionProperties, private val objectMapper: ObjectMapper) : CompletionProvider {
     override val name: String = "http"
     private val client = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build()
+
+    @PreDestroy
+    fun shutdown() {
+        client.close()
+    }
 
     override fun complete(prompt: String, model: String): CompletionOutcome {
         val endpoint = URI(requireNotNull(properties.endpoint) { "kira.completion.endpoint is required" })
@@ -67,6 +76,19 @@ class HttpCompletionProvider(private val properties: KiraCompletionProperties, p
     private fun maxResponseBytes(): Int = (properties.maxResultLength.toLong() * UTF8_MAX_BYTES_PER_CHAR + JSON_OVERHEAD_BYTES)
         .coerceAtMost(MAX_RESPONSE_BYTES.toLong())
         .toInt()
+
+    internal class EnabledCondition : AllNestedConditions(ConfigurationPhase.PARSE_CONFIGURATION) {
+        @ConditionalOnProperty(prefix = "kira.completion", name = ["enabled"], havingValue = "true")
+        class CompletionEnabled
+
+        @ConditionalOnProperty(
+            prefix = "kira.completion",
+            name = ["provider"],
+            havingValue = "http",
+            matchIfMissing = true,
+        )
+        class HttpProviderSelected
+    }
 
     private companion object {
         val CONNECT_TIMEOUT: Duration = Duration.ofSeconds(5)

@@ -365,11 +365,15 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn(": write", validate_text)
         self.assertIn("fetch-depth: 0", validate_text)
         self.assertIn("persist-credentials: false", validate_text)
+        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", validate_text)
+        self.assertIn('http.https://github.com/.extraheader="$auth_header"', validate_text)
+        self.assertIn("unset auth_header", validate_text)
         self.assertIn("refs/remotes/origin/main", validate_text)
         self.assertIn("python3 -B scripts/ci/release_contract.py", validate_text)
         self.assertIn("KIRA_PACKAGES_USER:", validate_text)
         self.assertIn("KIRA_PACKAGES_READ_TOKEN:", validate_text)
         self.assertIn("./gradlew --no-daemon clean check bootJar cyclonedxBom", validate_text)
+        self.assertIn("retention-days: 7", validate_text)
 
     def test_publish_job_requires_validate_and_production_environment(self) -> None:
         publish_lines = self.jobs["publish"]
@@ -388,6 +392,9 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         )
         self.assertIn("fetch-depth: 0", publish_text)
         self.assertIn("persist-credentials: false", publish_text)
+        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", publish_text)
+        self.assertIn('http.https://github.com/.extraheader="$auth_header"', publish_text)
+        self.assertIn("unset auth_header", publish_text)
         self.assertIn("refs/remotes/origin/main", publish_text)
         self.assertIn("python3 -B scripts/ci/release_contract.py", publish_text)
 

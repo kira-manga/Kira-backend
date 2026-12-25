@@ -11,6 +11,8 @@ resources:
   - migration-job.yaml
   - ingress.yaml
   - ingress-import.yaml
+  - ingress-source-preview.yaml
+  - ingress-editor-draft.yaml
   - pod-disruption-budget.yaml
   - network-policy.yaml
 labels:

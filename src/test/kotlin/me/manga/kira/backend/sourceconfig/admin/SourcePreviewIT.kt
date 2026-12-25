@@ -89,4 +89,52 @@ class SourcePreviewIT : AbstractAdminSourceIT() {
             .andExpect(jsonPath("$.success").value(true))
             .andExpect(jsonPath("$.output").isArray)
     }
+
+    @Test
+    fun `preview rejects out-of-range responseStatus`() {
+        val source = SourceConfigFixtures.validGenericSource("StatusBounds")
+        listOf(99, 600).forEach { invalidStatus ->
+            mockMvc.post("/api/v1/admin/source-preview") {
+                header("Authorization", "Bearer $adminToken")
+                contentType = MediaType.APPLICATION_JSON
+                content =
+                    objectMapper.writeValueAsString(
+                        mapOf(
+                            "sourceJson" to toJson(source),
+                            "operation" to "home",
+                            "responseStatus" to invalidStatus,
+                        ),
+                    )
+            }.andExpect {
+                status { isBadRequest() }
+                jsonPath("$.errors[0].path") { value("responseStatus") }
+            }
+        }
+    }
+
+    @Test
+    fun `preview rejects sources exceeding ComplexityRules limits with 422`() {
+        val headers = (1..257).associate { "X-Header-$it" to "v" }
+        val complex = SourceConfigFixtures.validGenericSource("ComplexPreview").copy(headers = headers)
+        val pending =
+            mockMvc.post("/api/v1/admin/source-preview") {
+                header("Authorization", "Bearer $adminToken")
+                contentType = MediaType.APPLICATION_JSON
+                content =
+                    objectMapper.writeValueAsString(
+                        mapOf(
+                            "sourceJson" to toJson(complex),
+                            "operation" to "home",
+                            "responseStatus" to 200,
+                            "responseBody" to """{"items":[]}""",
+                        ),
+                    )
+            }.andExpect {
+                request { asyncStarted() }
+            }.andReturn()
+        mockMvc
+            .perform(asyncDispatch(pending))
+            .andExpect(status().isUnprocessableEntity)
+            .andExpect(jsonPath("$.errors[0].code").value("SOURCE_COMPLEXITY_EXCEEDED"))
+    }
 }

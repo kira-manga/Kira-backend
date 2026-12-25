@@ -23,6 +23,10 @@ import org.mockito.Mockito.spy
 import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.`when`
 import org.springframework.security.crypto.password.PasswordEncoder
+import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.support.AbstractPlatformTransactionManager
+import org.springframework.transaction.support.DefaultTransactionStatus
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -90,7 +94,18 @@ internal fun assertAuthAdmissionWave(throttles: List<AuthThrottle>, path: AuthWa
     val audit = mock(AuditService::class.java)
     val userService = UserService(users, encoder, mock(PasswordPolicy::class.java))
     val logins = throttles.map { AuthService(users, userService, CredentialVerifier(encoder), tokens, it, KiraAuthProperties(), audit) }
-    val steps = throttles.map { AdminStepUpService(users, encoder, grants, it, KiraAdminStudioProperties(), clock) }
+    val transactions = TransactionTemplate(
+        object : AbstractPlatformTransactionManager() {
+            override fun doGetTransaction(): Any = Any()
+            override fun doBegin(transaction: Any, definition: TransactionDefinition) = Unit
+            override fun doCommit(status: DefaultTransactionStatus) = Unit
+            override fun doRollback(status: DefaultTransactionStatus) = Unit
+        },
+    )
+    val steps =
+        throttles.map {
+            AdminStepUpService(users, encoder, grants, it, KiraAdminStudioProperties(), clock, transactions)
+        }
     val pool = Executors.newFixedThreadPool(workers)
     try {
         val futures = (0 until workers).map { worker ->

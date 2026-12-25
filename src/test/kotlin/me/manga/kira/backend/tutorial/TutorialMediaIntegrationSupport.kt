@@ -167,6 +167,7 @@ class MediaTestApplication(val context: ConfigurableApplicationContext) : AutoCl
             context.getBean(CurrentUser::class.java),
             context.getBean(AuditService::class.java),
             context.getBean(Clock::class.java),
+            transaction(),
         ),
         TutorialMediaService::class.java,
     )

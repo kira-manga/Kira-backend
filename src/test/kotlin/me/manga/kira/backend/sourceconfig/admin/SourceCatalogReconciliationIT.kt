@@ -313,6 +313,84 @@ class SourceCatalogReconciliationIT : AbstractAdminSourceIT() {
     }
 
     @Test
+    fun `pre-PR-35 signed manifest with omitted default removed lifecycle reconciles cleanly`() {
+        heldHistory(evolved = true)
+        val latest = checkNotNull(latestPointer())
+        val pair = checkNotNull(catalogs.findByRevision(latest))
+        val removedApi = initialGenericApis[4]
+        val modernEntry = """{"api":"$removedApi","lifecycle":"removed"}"""
+        val historicalEntry = """{"api":"$removedApi"}"""
+        assertTrue(pair.manifestJson.contains(modernEntry))
+
+        val historicalJson = pair.manifestJson.replace(modernEntry, historicalEntry)
+        assertEquals(
+            historicalJson,
+            CanonicalJson.canonicalize(CanonicalJson.json.parseToJsonElement(historicalJson)),
+        )
+        val historicalChecksum = CanonicalJson.checksum(historicalJson)
+        val historicalSignature = checkNotNull(
+            signer.signDetached(
+                SourceCatalogSignatureCodec.manifestPayload(
+                    latest,
+                    pair.previousCatalogRevision,
+                    pair.previousCatalogChecksum,
+                    historicalChecksum,
+                    pair.createdAt,
+                    historicalJson,
+                ),
+            ),
+        )
+        jdbcTemplate.update(
+            "UPDATE published_source_catalogs SET manifest_json = ?, checksum = ?, signature_base64 = ? WHERE id = ?",
+            historicalJson,
+            historicalChecksum,
+            historicalSignature.signatureBase64,
+            pair.id,
+        )
+
+        // Non-canonical whitespace on a signed manifest must still be rejected.
+        val nonCanonicalJson = "$historicalJson "
+        val nonCanonicalChecksum = CanonicalJson.checksum(nonCanonicalJson)
+        val nonCanonicalSignature = checkNotNull(
+            signer.signDetached(
+                SourceCatalogSignatureCodec.manifestPayload(
+                    latest,
+                    pair.previousCatalogRevision,
+                    pair.previousCatalogChecksum,
+                    nonCanonicalChecksum,
+                    pair.createdAt,
+                    nonCanonicalJson,
+                ),
+            ),
+        )
+        TransactionTemplate(transactions).executeWithoutResult { status ->
+            try {
+                jdbcTemplate.update(
+                    "UPDATE published_source_catalogs SET manifest_json = ?, checksum = ?, " +
+                        "signature_base64 = ? WHERE id = ?",
+                    nonCanonicalJson,
+                    nonCanonicalChecksum,
+                    nonCanonicalSignature.signatureBase64,
+                    pair.id,
+                )
+                assertThrows(SourceCatalogReconciliationRejected::class.java) {
+                    reconciliation.reconcile(intent(101), admin.id)
+                }
+            } finally {
+                status.setRollbackOnly()
+            }
+        }
+
+        val raw = intent(101)
+        val receipt = reconciliation.reconcile(raw, admin.id)
+        assertEquals(InitialSourceCatalogPhase.RECONCILED, documents.initialSourceCatalogState().phase)
+        assertEquals(historicalChecksum, receipt.catalogChecksum)
+        assertEquals(setOf(removedApi), catalogs.removedApis(receipt.admittedRevision))
+        assertEquals(1L, reconciliationAudits())
+        startup.validate()
+    }
+
+    @Test
     fun `coherent reads and startup refuse a changed admitted pair and raw receipt contamination`() {
         val raw = heldHistory()
         val receipt = reconciliation.reconcile(raw, admin.id)

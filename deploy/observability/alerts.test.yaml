@@ -233,3 +233,99 @@ tests:
       - {eval_time: 5m, alertname: KiraBackupStale, exp_alerts: *backup_stale}
       - {eval_time: 59m, alertname: KiraRestoreVerificationStale, exp_alerts: []}
       - {eval_time: 60m, alertname: KiraRestoreVerificationStale, exp_alerts: *restore_stale}
+
+  - name: publication_failures_cover_publish_endpoint
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/sources/{api}/revisions/{number}/publish",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - eval_time: 3m
+        alertname: KiraPublicationFailures
+        exp_alerts: &publication_failure
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Source publication or catalog mutation is failing"}
+
+  - name: publication_failures_cover_rollback_endpoint
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/sources/{api}/rollback",status="503"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: *publication_failure}
+
+  - name: publication_failures_cover_changeset_apply_endpoint
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/source-changesets/{id}/apply",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: *publication_failure}
+
+  - name: publication_failures_cover_operational_mode_endpoint
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/sources/{api}/operational-mode",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: *publication_failure}
+
+  - name: publication_failures_cover_republish_endpoint
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/documents/republish",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: *publication_failure}
+
+  - name: publication_failures_cover_disable_endpoint
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/sources/{api}/disable",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: *publication_failure}
+
+  - name: publication_failures_cover_enable_endpoint
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/sources/{api}/enable",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: *publication_failure}
+
+  - name: publication_failures_cover_retire_endpoint
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/sources/{api}/retire",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: *publication_failure}
+
+  - name: publication_failures_cover_remove_endpoint
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/sources/{api}/remove",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: *publication_failure}
+
+  - name: publication_failures_cover_reconcile_endpoint
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/source-catalog-v2/cutover/reconcile",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 2m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: *publication_failure}
+
+  - name: publication_failures_ignore_4xx_and_non_mutation_routes
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/sources/{api}/operational-mode",status="422"}'
+        values: '0+1x5'
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/admin/source-catalog-v2/cutover/reconcile",status="409"}'
+        values: '0+1x5'
+      - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/sources",status="500"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: KiraPublicationFailures, exp_alerts: []}
+      - {eval_time: 5m, alertname: KiraPublicationFailures, exp_alerts: []}

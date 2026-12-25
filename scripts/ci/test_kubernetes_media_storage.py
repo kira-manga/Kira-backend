@@ -52,6 +52,32 @@ PROBES = {
         "periodSeconds": 10, "timeoutSeconds": 3, "failureThreshold": 3,
     },
 }
+INGRESS_POLICIES = {
+    "kira-backend": {
+        "body_size": "256k",
+        "use_regex": None,
+        "paths": [("/", "Prefix")],
+    },
+    "kira-backend-import": {
+        "body_size": "5m",
+        "use_regex": None,
+        "paths": [
+            ("/api/v1/admin/sources/import-bundled", "Exact"),
+            ("/api/v1/admin/source-catalog-v2/cutover/import-bundled", "Exact"),
+            ("/api/v1/admin/tutorial-media", "Exact"),
+        ],
+    },
+    "kira-backend-source-preview": {
+        "body_size": "3m",
+        "use_regex": None,
+        "paths": [("/api/v1/admin/source-preview", "Exact")],
+    },
+    "kira-backend-editor-draft": {
+        "body_size": "1m",
+        "use_regex": "true",
+        "paths": [("/api/v1/admin/sources/[^/]+/editor-draft$", "ImplementationSpecific")],
+    },
+}
 
 
 class Refused(ValueError):
@@ -144,7 +170,7 @@ def resource_index(documents):
         require(all(type(v) is str and bool(v) for v in (document.get("apiVersion"), kind, name)),
                 "RESOURCE_IDENTITY", "explicit apiVersion, kind and name required")
         require(type(namespace) is str, "RESOURCE_IDENTITY", "namespace must be a string")
-        if kind in {"Deployment", "ConfigMap", "PersistentVolumeClaim", "PodDisruptionBudget"}:
+        if kind in {"Deployment", "ConfigMap", "PersistentVolumeClaim", "PodDisruptionBudget", "Ingress"}:
             require(bool(namespace), "RESOURCE_IDENTITY", "relevant rendered resources need explicit namespaces")
         key = (kind, namespace, name)
         require(key not in index, "RESOURCE_DUPLICATE", "duplicate kind/namespace/name")
@@ -155,7 +181,12 @@ def resource_index(documents):
 def resource(index, kind, namespace, name):
     key = (kind, namespace, name)
     require(key in index, "RESOURCE_REQUIRED", "required same-namespace resource is absent")
-    expected_api = {"ConfigMap": "v1", "PersistentVolumeClaim": "v1", "PodDisruptionBudget": "policy/v1"}
+    expected_api = {
+        "ConfigMap": "v1",
+        "PersistentVolumeClaim": "v1",
+        "PodDisruptionBudget": "policy/v1",
+        "Ingress": "networking.k8s.io/v1",
+    }
     exact(index[key]["apiVersion"], expected_api[kind], "RESOURCE_IDENTITY", "unexpected resource API")
     return index[key]
 
@@ -358,6 +389,49 @@ def check_mounts(pod, container, index, namespace, mode):
     check_claim(resource(index, "PersistentVolumeClaim", namespace, CLAIM_NAME), mode)
 
 
+def check_ingresses(index, namespace):
+    expected_backend = {"service": {"name": "kira-backend", "port": {"name": "http"}}}
+    for name, expected in INGRESS_POLICIES.items():
+        ingress = resource(index, "Ingress", namespace, name)
+        annotations = mapping(ingress["metadata"].get("annotations"), "INGRESS")
+        exact(
+            annotations.get("nginx.ingress.kubernetes.io/proxy-body-size"),
+            expected["body_size"],
+            "INGRESS_BODY_SIZE",
+            "ingress proxy-body-size must match backend body limit",
+        )
+        exact(
+            annotations.get("nginx.ingress.kubernetes.io/ssl-redirect"),
+            "true",
+            "INGRESS",
+            "ingress ssl-redirect must remain enabled",
+        )
+        if expected["use_regex"] is not None:
+            exact(
+                annotations.get("nginx.ingress.kubernetes.io/use-regex"),
+                expected["use_regex"],
+                "INGRESS_REGEX",
+                "regex ingress path requires use-regex annotation",
+            )
+        else:
+            require(
+                "nginx.ingress.kubernetes.io/use-regex" not in annotations,
+                "INGRESS_REGEX",
+                "unexpected use-regex annotation",
+            )
+        spec = mapping(ingress.get("spec"), "INGRESS")
+        exact(spec.get("ingressClassName"), "nginx", "INGRESS", "nginx ingressClassName required")
+        rules = sequence(spec.get("rules"), "INGRESS")
+        require(len(rules) == 1, "INGRESS", "single host rule required")
+        http = mapping(mapping(rules[0], "INGRESS").get("http"), "INGRESS")
+        actual_paths = []
+        for entry in sequence(http.get("paths"), "INGRESS"):
+            entry = mapping(entry, "INGRESS_PATHS")
+            exact(entry.get("backend"), expected_backend, "INGRESS_PATHS", "ingress backend must target kira-backend http")
+            actual_paths.append((entry.get("path"), entry.get("pathType")))
+        exact(actual_paths, expected["paths"], "INGRESS_PATHS", "ingress paths must match backend body-limit routes")
+
+
 def check_documents(documents, mode):
     require(mode in (TEMPLATE_ONLY, RESOLVED_CONFIG), "MODE", "explicit supported policy mode required")
     index = resource_index(documents)
@@ -383,6 +457,7 @@ def check_documents(documents, mode):
     exact(effective.get("SPRING_PROFILES_ACTIVE"), "prod", "ENV_CHANNEL", "only the reviewed prod profile is supported")
     check_topology_security(deployment, pod, container, index, namespace)
     check_mounts(pod, container, index, namespace, mode)
+    check_ingresses(index, namespace)
 
 
 class PolicyUnitTests(unittest.TestCase):
@@ -430,6 +505,33 @@ class PolicyUnitTests(unittest.TestCase):
             argument_parser().parse_args(["check-resolved", "rendered.yaml", "--mode", TEMPLATE_ONLY])
         self.assertEqual(caught.exception.code, 2)
 
+    def test_base_kustomization_includes_all_body_limit_ingresses(self):
+        k8s_base = Path(__file__).resolve().parents[2] / "deploy" / "kubernetes" / "base"
+        kustomization = (k8s_base / "kustomization.yaml").read_text(encoding="utf-8")
+        expected_files = {
+            "ingress.yaml": ("proxy-body-size: 256k", ["/"]),
+            "ingress-import.yaml": (
+                "proxy-body-size: 5m",
+                [
+                    "/api/v1/admin/sources/import-bundled",
+                    "/api/v1/admin/source-catalog-v2/cutover/import-bundled",
+                    "/api/v1/admin/tutorial-media",
+                ],
+            ),
+            "ingress-source-preview.yaml": ("proxy-body-size: 3m", ["/api/v1/admin/source-preview"]),
+            "ingress-editor-draft.yaml": (
+                "proxy-body-size: 1m",
+                ["/api/v1/admin/sources/[^/]+/editor-draft$", 'use-regex: "true"'],
+            ),
+        }
+        for filename, (body_size, markers) in expected_files.items():
+            with self.subTest(ingress=filename):
+                self.assertIn(f"- {filename}", kustomization)
+                raw = (k8s_base / filename).read_text(encoding="utf-8")
+                self.assertIn(body_size, raw)
+                for marker in markers:
+                    self.assertIn(marker, raw)
+
 
 def rendered_suite(baseline):
     """Defined only for the explicit pinned-parser invocation, never skipped at discovery."""
@@ -447,6 +549,10 @@ def rendered_suite(baseline):
                 "config": selected("ConfigMap", "kira-backend-config"),
                 "pvc": selected("PersistentVolumeClaim", CLAIM_NAME),
                 "pdb": selected("PodDisruptionBudget", "kira-backend"),
+                "ingress": selected("Ingress", "kira-backend"),
+                "ingress_import": selected("Ingress", "kira-backend-import"),
+                "ingress_preview": selected("Ingress", "kira-backend-source-preview"),
+                "ingress_draft": selected("Ingress", "kira-backend-editor-draft"),
                 "media_mount": next(m for m in backend["volumeMounts"] if m["mountPath"] == MEDIA_PATH),
                 "scratch_mount": next(m for m in backend["volumeMounts"] if m["mountPath"] == "/tmp"),
                 "media_volume": next(v for v in pod["volumes"] if "persistentVolumeClaim" in v),
@@ -677,6 +783,31 @@ def rendered_suite(baseline):
             self.reject(lambda d, p: p["pvc"]["spec"]["resources"]["requests"].pop("storage"), "STORAGE_CAPACITY")
             self.reject(lambda d, p: p["pvc"]["spec"].update(storageClassName="synthetic-rwx"), "STORAGE_TEMPLATE", source=baseline, mode=TEMPLATE_ONLY)
             self.reject(lambda d, p: p["pvc"]["spec"]["resources"]["requests"].update(storage="20Gi"), "STORAGE_TEMPLATE", source=baseline, mode=TEMPLATE_ONLY)
+
+        def test_ingress_body_size_limits(self):
+            for key in ("ingress", "ingress_import", "ingress_preview", "ingress_draft"):
+                with self.subTest(missing=key):
+                    self.reject(lambda d, p: d.remove(p[key]), "RESOURCE_REQUIRED")
+            for key in ("ingress_import", "ingress_preview", "ingress_draft"):
+                with self.subTest(wrong_size=key):
+                    self.reject(
+                        lambda d, p: p[key]["metadata"]["annotations"].update(
+                            {"nginx.ingress.kubernetes.io/proxy-body-size": "256k"}
+                        ),
+                        "INGRESS_BODY_SIZE",
+                    )
+            self.reject(
+                lambda d, p: p["ingress_import"]["spec"]["rules"][0]["http"]["paths"].pop(),
+                "INGRESS_PATHS",
+            )
+            self.reject(
+                lambda d, p: p["ingress_draft"]["metadata"]["annotations"].pop("nginx.ingress.kubernetes.io/use-regex"),
+                "INGRESS_REGEX",
+            )
+            self.reject(
+                lambda d, p: p["ingress_draft"]["spec"]["rules"][0]["http"]["paths"][0].update(pathType="Exact"),
+                "INGRESS_PATHS",
+            )
 
     return unittest.TestSuite([
         unittest.defaultTestLoader.loadTestsFromTestCase(PolicyUnitTests),

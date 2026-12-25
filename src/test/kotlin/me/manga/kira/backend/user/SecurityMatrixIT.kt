@@ -112,6 +112,12 @@ constructor(
                 contentType = MediaType.APPLICATION_JSON
                 content = """{"schemaVersion":1,"sources":[]}"""
             }.andExpect { status { isUnauthorized() } }
+        // Security runs before RequestBodySizeLimitFilter, so oversized unauthenticated payloads get 401.
+        mockMvc
+            .post("/api/v1/admin/sources/import-bundled") {
+                contentType = MediaType.APPLICATION_JSON
+                content = ByteArray(5 * 1024 * 1024 + 1)
+            }.andExpect { status { isUnauthorized() } }
     }
 
     @Test

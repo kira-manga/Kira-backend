@@ -40,6 +40,10 @@ import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
+import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.support.AbstractPlatformTransactionManager
+import org.springframework.transaction.support.DefaultTransactionStatus
+import org.springframework.transaction.support.TransactionTemplate
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
@@ -91,6 +95,14 @@ class TutorialMediaCacheControlTest {
             CurrentUser(),
             audit,
             Clock.fixed(Instant.EPOCH, ZoneOffset.UTC),
+            TransactionTemplate(
+                object : AbstractPlatformTransactionManager() {
+                    override fun doGetTransaction(): Any = Any()
+                    override fun doBegin(transaction: Any, definition: TransactionDefinition) = Unit
+                    override fun doCommit(status: DefaultTransactionStatus) = Unit
+                    override fun doRollback(status: DefaultTransactionStatus) = Unit
+                },
+            ),
         )
         mockMvc = MockMvcBuilders.standaloneSetup(PublicTutorialController(tutorials, media, objectMapper))
             .setControllerAdvice(GlobalExceptionHandler())
