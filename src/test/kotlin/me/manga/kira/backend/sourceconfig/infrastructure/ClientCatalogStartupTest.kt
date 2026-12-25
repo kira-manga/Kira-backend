@@ -23,7 +23,6 @@ import org.mockito.Mockito.doThrow
 import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verifyNoInteractions
-import org.springframework.aop.support.AopUtils
 import org.springframework.boot.DefaultApplicationArguments
 import org.springframework.boot.LazyInitializationBeanFactoryPostProcessor
 import org.springframework.boot.context.properties.EnableConfigurationProperties
@@ -47,14 +46,13 @@ class ClientCatalogStartupTest {
     private val state = mock(PublicationStateStartupValidator::class.java)
 
     @Test
-    fun `bound configuration and startup and every client query enter actual read-only repeatable-read proxy`() {
+    fun `bound configuration and startup and every client query read inside repeatable-read transaction and verify outside`() {
         observeTransactions()
         context(properties()).run { context ->
             assertNull(context.startupFailure)
             val properties = context.getBean(KiraClientCatalogProperties::class.java)
             assertEquals(fixture.config(), properties)
             val query = context.getBean(ClientCatalogQueryService::class.java)
-            assertTrue(AopUtils.isAopProxy(query))
             // ContextRunner does not invoke ApplicationRunner automatically; use the real boot caller.
             context.getBean(StartupConsistencyRunner::class.java).run(DefaultApplicationArguments())
             inOrder(floor, vocabulary, state, fixture.documents).apply {
@@ -121,6 +119,11 @@ class ClientCatalogStartupTest {
     }
 
     private fun observeTransactions() {
+        val publicKeys = fixture.signer.verificationPublicKeys()
+        doAnswer {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive(), "Ed25519 verification must run after DB transaction completes")
+            publicKeys
+        }.`when`(fixture.signer).verificationPublicKeys()
         doAnswer {
             assertTransaction()
             fixture.pointer

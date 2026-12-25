@@ -10,11 +10,14 @@ interface TutorialRepository {
 
     fun createCategory(id: UUID, slug: String, position: Int, now: Instant): StoredCategory
     fun findCategory(id: UUID, lock: Boolean = false): StoredCategory?
+    fun findCategoriesByIds(ids: Set<UUID>): List<StoredCategory>
     fun listCategories(publicOnly: Boolean = false): List<StoredCategory>
     fun nextCategoryPosition(): Int
     fun lockCategoryOrder()
     fun createCategoryRevision(id: UUID, categoryId: UUID, contentJson: String, createdBy: UUID?, now: Instant): StoredRevision
     fun findCategoryRevision(categoryId: UUID, revisionNumber: Int): StoredRevision?
+    fun findCategoryRevisionById(id: UUID): StoredRevision?
+    fun findCategoryRevisionsByIds(ids: Set<UUID>): List<StoredRevision>
     fun listCategoryRevisions(categoryId: UUID): List<StoredRevision>
     fun publishCategory(categoryId: UUID, revisionId: UUID, now: Instant)
     fun updateCategoryStatus(categoryId: UUID, status: TutorialLifecycle, now: Instant)
@@ -37,6 +40,7 @@ interface TutorialRepository {
     ): StoredRevision
     fun findTutorialRevision(tutorialId: UUID, revisionNumber: Int): StoredRevision?
     fun findTutorialRevisionById(id: UUID): StoredRevision?
+    fun findTutorialRevisionsByIds(ids: Set<UUID>): List<StoredRevision>
     fun listTutorialRevisions(tutorialId: UUID): List<StoredRevision>
     fun publishTutorial(tutorialId: UUID, revisionId: UUID, mediaIds: Set<UUID>, now: Instant)
     fun updateTutorialStatus(tutorialId: UUID, status: TutorialLifecycle, now: Instant)

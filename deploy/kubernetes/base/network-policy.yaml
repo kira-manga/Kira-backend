@@ -2,10 +2,15 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: kira-backend
+  labels:
+    app.kubernetes.io/name: kira-backend
+    app.kubernetes.io/part-of: kira
+    app.kubernetes.io/component: api
 spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: kira-backend
+      app.kubernetes.io/component: api
   policyTypes: [Ingress, Egress]
   ingress:
     - from:

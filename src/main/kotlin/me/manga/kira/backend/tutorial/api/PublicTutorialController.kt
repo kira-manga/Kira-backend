@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import jakarta.servlet.http.HttpServletRequest
 import me.manga.kira.backend.common.ApiError
 import me.manga.kira.backend.common.ApiFieldError
+import me.manga.kira.backend.common.Sha256
+import me.manga.kira.backend.sourceconfig.api.DocumentResponseWriter
+import me.manga.kira.backend.sourceconfig.api.IfNoneMatchMatcher
 import me.manga.kira.backend.tutorial.application.TutorialMediaNotFoundException
 import me.manga.kira.backend.tutorial.application.TutorialMediaService
 import me.manga.kira.backend.tutorial.application.TutorialService
@@ -16,7 +19,6 @@ import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
-import java.security.MessageDigest
 import java.util.UUID
 
 @RestController
@@ -46,7 +48,7 @@ class PublicTutorialController(private val tutorials: TutorialService, private v
         val (metadata, bytes) = media.loadForDelivery(id)
         val cacheControl = if (metadata.published) IMMUTABLE_CACHE else "private, no-store"
         val etag = "\"${metadata.sha256}\""
-        if (matches(request, etag)) {
+        if (matches(request, metadata.sha256)) {
             return ResponseEntity.status(304).eTag(etag).header(HttpHeaders.CACHE_CONTROL, cacheControl).build<Any>()
         }
         return ResponseEntity.ok()
@@ -71,16 +73,25 @@ class PublicTutorialController(private val tutorials: TutorialService, private v
         )
 
     private fun cached(body: Any, request: HttpServletRequest): ResponseEntity<*> {
-        val hash = MessageDigest.getInstance("SHA-256").digest(objectMapper.writeValueAsBytes(body)).joinToString("") { "%02x".format(it) }
+        val bytes = objectMapper.writeValueAsBytes(body)
+        val hash = Sha256.hex(bytes)
         val etag = "\"$hash\""
-        if (matches(request, etag)) {
+        if (matches(request, hash)) {
             return ResponseEntity.status(304).eTag(etag).header(HttpHeaders.CACHE_CONTROL, PUBLIC_CACHE).build<Any>()
         }
-        return ResponseEntity.ok().eTag(etag).header(HttpHeaders.CACHE_CONTROL, PUBLIC_CACHE).body(body)
+        return ResponseEntity.ok()
+            .eTag(etag)
+            .header(HttpHeaders.CACHE_CONTROL, PUBLIC_CACHE)
+            .contentType(DocumentResponseWriter.JSON_UTF8)
+            .contentLength(bytes.size.toLong())
+            .body(bytes)
     }
 
-    private fun matches(request: HttpServletRequest, etag: String): Boolean =
-        request.getHeader(HttpHeaders.IF_NONE_MATCH)?.split(',')?.map(String::trim)?.any { it == etag || it == "W/$etag" || it == "*" } == true
+    private fun matches(request: HttpServletRequest, opaqueTag: String): Boolean {
+        val values = request.getHeaders(HttpHeaders.IF_NONE_MATCH)?.toList().orEmpty()
+        val combined = if (values.isEmpty()) null else values.joinToString(", ")
+        return IfNoneMatchMatcher.matches(combined, opaqueTag)
+    }
 
     companion object {
         const val PUBLIC_CACHE = "public, max-age=60, stale-if-error=86400"

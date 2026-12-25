@@ -130,9 +130,9 @@ class RedisCompletionAdmissionPolicyIT : CompletionAdmissionPolicyContract() {
             val deadline = expiry(key)
             assertEquals(ledger(key).values.single() + DAY + 1, deadline)
             assertTrue(deadline > now(), "The actual server expiry is still ahead of this readback")
-            val stop = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
-            while (now() < deadline && System.nanoTime() < stop) Thread.sleep(10)
-            assertTrue(now() >= deadline)
+            val stop = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+            while ((now() <= deadline || requireNotNull(template.hasKey(key))) && System.nanoTime() < stop) Thread.sleep(10)
+            assertTrue(now() > deadline)
             assertFalse(requireNotNull(template.hasKey(key)))
             assertTrue(requireNotNull(template.keys("$PREFIX:*")).isEmpty())
         }

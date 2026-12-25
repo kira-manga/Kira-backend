@@ -21,30 +21,54 @@ class InMemoryCompletionAdmission(private val properties: KiraCompletionProperti
     private val perUserMinute = HashMap<UUID, ArrayDeque<Instant>>()
     private val perUserDaily = HashMap<UUID, ArrayDeque<Instant>>()
     private val globalMinute = ArrayDeque<Instant>()
+    private var lastSweep: Instant = Instant.MIN
     private var active = 0
 
     override fun acquire(userId: UUID): CompletionPermit {
         synchronized(lock) {
             val now = clock.instant()
-            val minute = perUserMinute.getOrPut(userId, ::ArrayDeque)
-            val daily = perUserDaily.getOrPut(userId, ::ArrayDeque)
-            prune(minute, now.minus(MINUTE))
-            prune(globalMinute, now.minus(MINUTE))
-            prune(daily, now.minus(DAY))
+            val minuteCutoff = now.minus(MINUTE)
+            val dailyCutoff = now.minus(DAY)
+            sweepIdleEntries(now, minuteCutoff, dailyCutoff)
+            val minute = if (properties.perUserPerMinute > 0) {
+                perUserMinute[userId]?.also {
+                    prune(it, minuteCutoff)
+                    if (it.isEmpty()) perUserMinute.remove(userId)
+                }
+            } else {
+                null
+            }
+            if (properties.globalPerMinute > 0) {
+                prune(globalMinute, minuteCutoff)
+            }
+            val daily = if (properties.perUserDailyQuota > 0) {
+                perUserDaily[userId]?.also {
+                    prune(it, dailyCutoff)
+                    if (it.isEmpty()) perUserDaily.remove(userId)
+                }
+            } else {
+                null
+            }
             checkLimit(minute, properties.perUserPerMinute, "COMPLETION_USER_RATE_LIMIT", MINUTE.seconds)
             checkLimit(globalMinute, properties.globalPerMinute, "COMPLETION_GLOBAL_RATE_LIMIT", MINUTE.seconds)
             checkLimit(daily, properties.perUserDailyQuota, "COMPLETION_DAILY_QUOTA", DAY.seconds)
             if (active >= properties.globalConcurrency) {
-                metrics?.completionAdmission("concurrency_rejected")
+                metrics?.completionAdmission("completion_concurrency_limit")
                 throw ServiceUnavailableException(
                     "Completion capacity is currently exhausted. Try again later.",
                     code = "COMPLETION_CONCURRENCY_LIMIT",
                     retryAfterSeconds = 1,
                 )
             }
-            minute.addLast(now)
-            globalMinute.addLast(now)
-            daily.addLast(now)
+            if (properties.perUserPerMinute > 0) {
+                perUserMinute.getOrPut(userId, ::ArrayDeque).addLast(now)
+            }
+            if (properties.globalPerMinute > 0) {
+                globalMinute.addLast(now)
+            }
+            if (properties.perUserDailyQuota > 0) {
+                perUserDaily.getOrPut(userId, ::ArrayDeque).addLast(now)
+            }
             active += 1
         }
         return object : CompletionPermit {
@@ -75,10 +99,27 @@ class InMemoryCompletionAdmission(private val properties: KiraCompletionProperti
         }
     }
 
-    private fun checkLimit(values: ArrayDeque<Instant>, limit: Int, code: String, retrySeconds: Long) {
-        if (limit > 0 && values.size >= limit) {
+    private fun checkLimit(values: ArrayDeque<Instant>?, limit: Int, code: String, retrySeconds: Long) {
+        if (limit > 0 && (values?.size ?: 0) >= limit) {
             metrics?.completionAdmission(code.lowercase())
             throw TooManyRequestsException("Completion limit exceeded. Try again later.", code, retrySeconds)
+        }
+    }
+
+    private fun sweepIdleEntries(now: Instant, minuteCutoff: Instant, dailyCutoff: Instant) {
+        val intervalElapsed = lastSweep == Instant.MIN || now.isAfter(lastSweep.plus(SWEEP_INTERVAL))
+        if (!intervalElapsed && perUserMinute.size + perUserDaily.size < SWEEP_SIZE_THRESHOLD) return
+        lastSweep = now
+        pruneMap(perUserMinute, minuteCutoff)
+        pruneMap(perUserDaily, dailyCutoff)
+    }
+
+    private fun pruneMap(entries: MutableMap<UUID, ArrayDeque<Instant>>, cutoff: Instant) {
+        val iterator = entries.entries.iterator()
+        while (iterator.hasNext()) {
+            val deque = iterator.next().value
+            prune(deque, cutoff)
+            if (deque.isEmpty()) iterator.remove()
         }
     }
 
@@ -89,5 +130,7 @@ class InMemoryCompletionAdmission(private val properties: KiraCompletionProperti
     private companion object {
         val MINUTE: Duration = Duration.ofMinutes(1)
         val DAY: Duration = Duration.ofDays(1)
+        val SWEEP_INTERVAL: Duration = Duration.ofMinutes(1)
+        const val SWEEP_SIZE_THRESHOLD = 1024
     }
 }

@@ -10,6 +10,7 @@ import me.manga.kira.backend.security.CurrentUser
 import me.manga.kira.backend.tutorial.domain.CategoryContent
 import me.manga.kira.backend.tutorial.domain.MediaSlot
 import me.manga.kira.backend.tutorial.domain.StoredCategory
+import me.manga.kira.backend.tutorial.domain.StoredMedia
 import me.manga.kira.backend.tutorial.domain.StoredRevision
 import me.manga.kira.backend.tutorial.domain.StoredTutorial
 import me.manga.kira.backend.tutorial.domain.TutorialContent
@@ -17,6 +18,7 @@ import me.manga.kira.backend.tutorial.domain.TutorialLifecycle
 import me.manga.kira.backend.tutorial.domain.TutorialRepository
 import me.manga.kira.backend.tutorial.domain.TutorialValidator
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
 import java.util.UUID
@@ -45,8 +47,15 @@ class TutorialService(
     }
 
     @Transactional(readOnly = true)
-    fun listAdminCategories(): List<AdminCategoryView> = repository.listCategories().map { category ->
-        AdminCategoryView(category, category.publishedRevisionId?.let { publishedCategory(category) })
+    fun listAdminCategories(): List<AdminCategoryView> {
+        val categories = repository.listCategories()
+        val revisions = repository.findCategoryRevisionsByIds(categories.mapNotNull { it.publishedRevisionId }.toSet()).associateBy { it.id }
+        return categories.map { category ->
+            val published = category.publishedRevisionId?.let { id ->
+                categoryRevision(checkNotNull(revisions[id]) { "published category revision is missing" })
+            }
+            AdminCategoryView(category, published)
+        }
     }
 
     @Transactional
@@ -158,8 +167,15 @@ class TutorialService(
     }
 
     @Transactional(readOnly = true)
-    fun listAdminTutorials(): List<AdminTutorialView> = repository.listTutorials().map { tutorial ->
-        AdminTutorialView(tutorial, tutorial.publishedRevisionId?.let { publishedTutorial(tutorial) })
+    fun listAdminTutorials(): List<AdminTutorialView> {
+        val tutorials = repository.listTutorials()
+        val revisions = repository.findTutorialRevisionsByIds(tutorials.mapNotNull { it.publishedRevisionId }.toSet()).associateBy { it.id }
+        return tutorials.map { tutorial ->
+            val published = tutorial.publishedRevisionId?.let { id ->
+                tutorialRevision(checkNotNull(revisions[id]) { "published tutorial revision is missing" })
+            }
+            AdminTutorialView(tutorial, published)
+        }
     }
 
     @Transactional(rollbackFor = [Exception::class])
@@ -280,21 +296,62 @@ class TutorialService(
         return listAdminTutorials()
     }
 
-    @Transactional(readOnly = true)
-    fun publicCategories(): List<PublicCategoryView> = repository.listCategories(publicOnly = true).map(::publicCategory)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun publicCategories(): List<PublicCategoryView> {
+        val categories = repository.listCategories(publicOnly = true)
+        val revisionIds = categories.map { checkNotNull(it.publishedRevisionId) { "published category pointer is missing" } }.toSet()
+        val revisions = repository.findCategoryRevisionsByIds(revisionIds).associateBy { it.id }
+        return categories.map { category ->
+            val revisionId = checkNotNull(category.publishedRevisionId) { "published category pointer is missing" }
+            publicCategoryView(category, categoryRevision(checkNotNull(revisions[revisionId]) { "published category revision is missing" }))
+        }
+    }
 
-    @Transactional(readOnly = true)
-    fun publicTutorials(categorySlug: String?, featured: Boolean?): List<PublicTutorialView> =
-        repository.listTutorials(publicOnly = true, categorySlug = categorySlug, featured = featured).map(::publicTutorial)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun publicTutorials(categorySlug: String?, featured: Boolean?): List<PublicTutorialView> {
+        val tutorials = repository.listTutorials(publicOnly = true, categorySlug = categorySlug, featured = featured)
+        if (tutorials.isEmpty()) return emptyList()
+        val tutorialRevisionIds = tutorials.map { checkNotNull(it.publishedRevisionId) { "published tutorial pointer is missing" } }.toSet()
+        val tutorialRevisions = repository.findTutorialRevisionsByIds(tutorialRevisionIds).associate { it.id to tutorialRevision(it) }
+        val categoryIds = tutorials.map { tutorial ->
+            val revisionId = checkNotNull(tutorial.publishedRevisionId) { "published tutorial pointer is missing" }
+            val revision = checkNotNull(tutorialRevisions[revisionId]) { "published tutorial revision is missing" }
+            checkNotNull(revision.revision.categoryId) { "published tutorial category is missing" }
+        }.toSet()
+        val categories = repository.findCategoriesByIds(categoryIds).associateBy { it.id }
+        val categoryRevisionIds = categories.values.map { checkNotNull(it.publishedRevisionId) { "published category pointer is missing" } }.toSet()
+        val categoryRevisions = repository.findCategoryRevisionsByIds(categoryRevisionIds).associate { it.id to categoryRevision(it) }
+        val mediaIds = tutorialRevisions.values.flatMap { it.content.mediaReferences().values }.toSet()
+        val media = repository.findMedia(mediaIds).associateBy { it.id }
+        return tutorials.map { tutorial ->
+            val revisionId = checkNotNull(tutorial.publishedRevisionId) { "published tutorial pointer is missing" }
+            val revision = checkNotNull(tutorialRevisions[revisionId]) { "published tutorial revision is missing" }
+            val categoryId = checkNotNull(revision.revision.categoryId) { "published tutorial category is missing" }
+            val category = categories[categoryId] ?: throw TutorialCategoryNotFoundException()
+            val categoryRevId = checkNotNull(category.publishedRevisionId) { "published category pointer is missing" }
+            val categoryRev = checkNotNull(categoryRevisions[categoryRevId]) { "published category revision is missing" }
+            buildPublicTutorialView(tutorial, revision, publicCategoryView(category, categoryRev), media)
+        }
+    }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun publicTutorial(slug: String): PublicTutorialView = repository.findPublicTutorialBySlug(slug)?.let(::publicTutorial)
         ?: throw TutorialNotFoundException()
 
     private fun publicTutorial(tutorial: StoredTutorial): PublicTutorialView {
         val revision = publishedTutorial(tutorial)
-        val category = publicCategory(requireCategory(requireNotNull(revision.revision.categoryId)))
+        val category = requireCategory(requireNotNull(revision.revision.categoryId))
+        val categoryView = publicCategoryView(category, publishedCategory(category))
         val media = repository.findMedia(revision.content.mediaReferences().values.toSet()).associateBy { it.id }
+        return buildPublicTutorialView(tutorial, revision, categoryView, media)
+    }
+
+    private fun buildPublicTutorialView(
+        tutorial: StoredTutorial,
+        revision: TutorialRevisionView,
+        category: PublicCategoryView,
+        media: Map<UUID, StoredMedia>,
+    ): PublicTutorialView {
         fun slot(value: MediaSlot): PublicMediaSlot {
             fun asset(id: UUID) = checkNotNull(media[id]?.toPublic(publicBaseUrl)) {
                 "published tutorial references missing media"
@@ -319,17 +376,14 @@ class TutorialService(
         )
     }
 
-    private fun publicCategory(category: StoredCategory): PublicCategoryView {
-        val revision = publishedCategory(category)
-        return PublicCategoryView(
-            category.id,
-            category.slug,
-            revision.content.label,
-            revision.content.iconCode,
-            category.position,
-            revision.revision.revisionNumber,
-        )
-    }
+    private fun publicCategoryView(category: StoredCategory, revision: CategoryRevisionView): PublicCategoryView = PublicCategoryView(
+        category.id,
+        category.slug,
+        revision.content.label,
+        revision.content.iconCode,
+        category.position,
+        revision.revision.revisionNumber,
+    )
 
     private fun changeCategoryStatus(id: UUID, status: TutorialLifecycle, action: AuditAction): AdminCategoryView {
         requireCategory(id, lock = true)
@@ -362,7 +416,7 @@ class TutorialService(
     }
 
     private fun ensureNewerCategoryRevision(category: StoredCategory, revision: StoredRevision) {
-        val current = category.publishedRevisionId?.let { id -> repository.listCategoryRevisions(category.id).firstOrNull { it.id == id } }
+        val current = category.publishedRevisionId?.let(repository::findCategoryRevisionById)
         if (current != null && revision.revisionNumber <= current.revisionNumber) {
             throw TutorialConflictException("use rollback to republish an historical category revision.", "HISTORICAL_REVISION_REQUIRES_ROLLBACK")
         }
@@ -377,7 +431,7 @@ class TutorialService(
 
     private fun publishedCategory(category: StoredCategory): CategoryRevisionView {
         val id = checkNotNull(category.publishedRevisionId) { "published category pointer is missing" }
-        val revision = checkNotNull(repository.listCategoryRevisions(category.id).firstOrNull { it.id == id }) {
+        val revision = checkNotNull(repository.findCategoryRevisionById(id)) {
             "published category revision is missing"
         }
         return categoryRevision(revision)

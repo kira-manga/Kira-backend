@@ -25,6 +25,11 @@ class RetiredSourceVisibilityIT : AbstractAdminSourceIT() {
                     sources = listOf(model),
                 ),
             ).andExpect { status { isOk() } }
+            val importedStatus =
+                jdbcTemplate.queryForObject("SELECT status FROM source_configs WHERE api = ?", String::class.java, api)
+            assertEquals("withheld", importedStatus)
+            // Simulate a pre-cutover active legacy source so disable -> retire -> blocked un-retire can be verified.
+            jdbcTemplate.update("UPDATE source_configs SET status = 'active' WHERE api = ?", api)
         } else {
             createSource(model).andExpect { status { isCreated() } }
             publish(api, 1).andExpect { status { isOk() } }

@@ -36,7 +36,7 @@ import java.util.concurrent.TimeUnit
 class RedisCoordinationIT {
     @BeforeEach
     fun clearRedis() {
-        template.connectionFactory?.connection?.serverCommands()?.flushDb()
+        requireNotNull(template.connectionFactory).connection.use { it.serverCommands().flushDb() }
     }
 
     @Test
@@ -104,12 +104,13 @@ class RedisCoordinationIT {
     @Test
     fun `Redis history expiry preserves a still-live reservation`() {
         val (first, second) = services(
-            KiraSecurityProperties.Throttle(loginIpFailureThreshold = 2, loginFailureWindow = Duration.ofMillis(300)),
+            KiraSecurityProperties.Throttle(loginIpFailureThreshold = 2, loginFailureWindow = Duration.ofMillis(500)),
         )
         first.beginLoginAttempt(EMAIL, IP).complete(false)
+        val windowExpiry = field(ipKey(), "lastFailure")!!.toLong() + 500L
         val held = second.beginLoginAttempt("held@example.com", IP)
         assertThrows<TooManyRequestsException> { first.beginLoginAttempt("before-expiry@example.com", IP) }
-        Thread.sleep(400) // Real Redis TIME, not an application Clock; held uses the default 30s lease.
+        awaitCompletionTime(windowExpiry + 20) // Real Redis TIME, not an application Clock; held uses the default 30s lease.
         first.beginLoginAttempt("after-expiry@example.com", IP).use { fresh ->
             assertThrows<TooManyRequestsException> { second.beginLoginAttempt("third@example.com", IP) }
             held.complete(true)
@@ -123,22 +124,23 @@ class RedisCoordinationIT {
             KiraSecurityProperties.Throttle(
                 loginFailureThreshold = 1,
                 loginIpFailureThreshold = 100,
-                loginInitialBlock = Duration.ofMillis(300),
-                loginMaxBlock = Duration.ofMillis(600),
-                loginFailureWindow = Duration.ofSeconds(2),
-                loginAttemptTtl = Duration.ofMillis(200),
+                loginInitialBlock = Duration.ofMillis(400),
+                loginMaxBlock = Duration.ofMillis(800),
+                loginFailureWindow = Duration.ofSeconds(3),
+                loginAttemptTtl = Duration.ofSeconds(1),
             ),
         )
-        listOf(300L, 600L, 600L).forEach { duration ->
+        listOf(400L, 800L, 800L).forEach { duration ->
             first.beginLoginAttempt(EMAIL, IP).complete(false)
             assertEquals("0", field(identityKey(), "failures"))
-            assertEquals(duration, field(identityKey(), "blockedUntil")!!.toLong() - field(identityKey(), "lastFailure")!!.toLong())
+            val blockedUntil = field(identityKey(), "blockedUntil")!!.toLong()
+            assertEquals(duration, blockedUntil - field(identityKey(), "lastFailure")!!.toLong())
             assertThrows<TooManyRequestsException> { second.beginLoginAttempt(EMAIL, IP) }
-            Thread.sleep(duration + 30)
+            awaitCompletionTime(blockedUntil + 20)
         }
         awaitExpired(identityKey())
         second.beginLoginAttempt(EMAIL, IP).complete(false)
-        assertEquals(300L, field(identityKey(), "blockedUntil")!!.toLong() - field(identityKey(), "lastFailure")!!.toLong())
+        assertEquals(400L, field(identityKey(), "blockedUntil")!!.toLong() - field(identityKey(), "lastFailure")!!.toLong())
     }
 
     @Test
@@ -204,15 +206,15 @@ class RedisCoordinationIT {
         val (first, second) = services(
             KiraSecurityProperties.Throttle(
                 maxEntries = 3, loginFailureThreshold = 1, loginIpFailureThreshold = 1,
-                loginAttemptTtl = Duration.ofSeconds(2), loginFailureWindow = Duration.ofMillis(100),
-                loginInitialBlock = Duration.ofSeconds(2), loginMaxBlock = Duration.ofSeconds(4),
-                registrationMaxPerWindow = 1, registrationWindow = Duration.ofMillis(150),
+                loginAttemptTtl = Duration.ofSeconds(5), loginFailureWindow = Duration.ofMillis(300),
+                loginInitialBlock = Duration.ofSeconds(5), loginMaxBlock = Duration.ofSeconds(10),
+                registrationMaxPerWindow = 1, registrationWindow = Duration.ofMillis(500),
             ),
         )
         val held = first.beginLoginAttempt(EMAIL, IP)
         first.checkRegistrationAllowed("192.0.2.2")
-        assertTrue(ttl(INDEX) > 150)
-        assertTrue(ttl(identityKey()) > 150)
+        assertTrue(ttl(INDEX) > 500)
+        assertTrue(ttl(identityKey()) > 500)
         assertThrows<TooManyRequestsException> { second.checkRegistrationAllowed("192.0.2.3") }
         awaitExpired(registrationKey("192.0.2.2"))
         assertTrue(exists(INDEX))
@@ -222,7 +224,7 @@ class RedisCoordinationIT {
         second.checkRegistrationAllowed("192.0.2.3")
         awaitExpired(registrationKey("192.0.2.3"))
         assertTrue(exists(INDEX))
-        assertTrue(exists(identityKey())) // Block outlives the 100ms failure window.
+        assertTrue(exists(identityKey())) // Block outlives the 300ms failure window.
         first.checkRegistrationAllowed("192.0.2.4")
         assertThrows<TooManyRequestsException> { second.beginLoginAttempt(EMAIL, IP) }
         assertEquals(3L, template.opsForZSet().zCard(INDEX))
@@ -255,7 +257,7 @@ class RedisCoordinationIT {
     private fun registrationKey(ip: String): String = "$PREFIX:registration:ip:${Sha256.hexUtf8(ip)}"
 
     private fun awaitExpired(vararg keys: String) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
         while (keys.any { exists(it) } && System.nanoTime() < deadline) Thread.sleep(10)
         assertTrue(keys.none { exists(it) }, "Redis TTL expiry completed within the bounded wait")
     }
@@ -423,9 +425,9 @@ class RedisCoordinationIT {
     private fun completionNow(): Long = requireNotNull(template.execute(COMPLETION_NOW, emptyList()))
 
     private fun awaitCompletionTime(until: Long) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
         while (completionNow() < until && System.nanoTime() < deadline) Thread.sleep(10)
-        assertTrue(completionNow() >= until, "Redis TIME must pass the actual pending deadline within the bounded wait")
+        assertTrue(completionNow() >= until, "Redis TIME must pass the target deadline within the bounded wait")
     }
 
     private fun assertCompletionCapacityDenied(admission: RedisCompletionAdmission) {
@@ -505,8 +507,11 @@ class RedisCoordinationIT {
         @JvmStatic
         @AfterAll
         fun shutdown() {
-            factory.destroy()
-            redis.stop()
+            try {
+                factory.destroy()
+            } finally {
+                redis.stop()
+            }
         }
     }
 }

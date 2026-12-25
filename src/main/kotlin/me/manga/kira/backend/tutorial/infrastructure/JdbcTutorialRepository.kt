@@ -21,12 +21,13 @@ import java.time.ZoneOffset
 import java.util.UUID
 
 @Repository
+@Suppress("TooManyFunctions")
 class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val properties: KiraTutorialProperties) : TutorialRepository {
     override fun tutorialCount(): Int = jdbc.queryForObject("SELECT count(*) FROM tutorials", Int::class.java) ?: 0
     override fun categoryCount(): Int = jdbc.queryForObject("SELECT count(*) FROM tutorial_categories", Int::class.java) ?: 0
 
     override fun createCategory(id: UUID, slug: String, position: Int, now: Instant): StoredCategory {
-        jdbc.execute("LOCK TABLE tutorial_categories IN SHARE ROW EXCLUSIVE MODE")
+        lockCategoryOrder()
         jdbc.update(
             "INSERT INTO tutorial_categories (id, slug, status, position, created_at, updated_at) VALUES (?, ?, 'DRAFT', ?, ?, ?)",
             id,
@@ -44,6 +45,12 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
         id,
     ).firstOrNull()
 
+    override fun findCategoriesByIds(ids: Set<UUID>): List<StoredCategory> {
+        if (ids.isEmpty()) return emptyList()
+        val placeholders = ids.joinToString(",") { "?" }
+        return jdbc.query("SELECT * FROM tutorial_categories WHERE id IN ($placeholders)", CATEGORY_MAPPER, *ids.toTypedArray())
+    }
+
     override fun listCategories(publicOnly: Boolean): List<StoredCategory> {
         val where = if (publicOnly) " WHERE status = 'PUBLISHED' AND published_revision_id IS NOT NULL" else ""
         return jdbc.query("SELECT * FROM tutorial_categories$where ORDER BY position, slug", CATEGORY_MAPPER)
@@ -55,7 +62,7 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
     }
 
     override fun lockCategoryOrder() {
-        jdbc.execute("LOCK TABLE tutorial_categories IN SHARE ROW EXCLUSIVE MODE")
+        jdbc.execute("LOCK TABLE tutorial_categories IN EXCLUSIVE MODE")
     }
 
     override fun createCategoryRevision(id: UUID, categoryId: UUID, contentJson: String, createdBy: UUID?, now: Instant): StoredRevision {
@@ -83,6 +90,18 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
         revisionNumber,
     ).firstOrNull()
 
+    override fun findCategoryRevisionById(id: UUID): StoredRevision? = jdbc.query(
+        "SELECT * FROM tutorial_category_revisions WHERE id = ?",
+        CATEGORY_REVISION_MAPPER,
+        id,
+    ).firstOrNull()
+
+    override fun findCategoryRevisionsByIds(ids: Set<UUID>): List<StoredRevision> {
+        if (ids.isEmpty()) return emptyList()
+        val placeholders = ids.joinToString(",") { "?" }
+        return jdbc.query("SELECT * FROM tutorial_category_revisions WHERE id IN ($placeholders)", CATEGORY_REVISION_MAPPER, *ids.toTypedArray())
+    }
+
     override fun listCategoryRevisions(categoryId: UUID): List<StoredRevision> = jdbc.query(
         "SELECT * FROM tutorial_category_revisions WHERE category_id = ? ORDER BY revision_number DESC",
         CATEGORY_REVISION_MAPPER,
@@ -103,7 +122,6 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
     }
 
     override fun reorderCategories(items: List<Pair<UUID, Int>>, now: Instant) {
-        jdbc.execute("LOCK TABLE tutorial_categories IN SHARE ROW EXCLUSIVE MODE")
         jdbc.update("UPDATE tutorial_categories SET position = position + 1000000")
         items.forEach { (id, position) ->
             jdbc.update("UPDATE tutorial_categories SET position = ?, updated_at = ? WHERE id = ?", position, at(now), id)
@@ -111,7 +129,7 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
     }
 
     override fun createTutorial(id: UUID, slug: String, position: Int, featuredPosition: Int?, now: Instant): StoredTutorial {
-        jdbc.execute("LOCK TABLE tutorials IN SHARE ROW EXCLUSIVE MODE")
+        lockTutorialOrder()
         jdbc.update(
             "INSERT INTO tutorials (id, slug, status, position, featured_position, created_at, updated_at) VALUES (?, ?, 'DRAFT', ?, ?, ?, ?)",
             id,
@@ -167,7 +185,7 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
     }
 
     override fun lockTutorialOrder() {
-        jdbc.execute("LOCK TABLE tutorials IN SHARE ROW EXCLUSIVE MODE")
+        jdbc.execute("LOCK TABLE tutorials IN EXCLUSIVE MODE")
     }
 
     override fun createTutorialRevision(
@@ -214,6 +232,12 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
         id,
     ).firstOrNull()
 
+    override fun findTutorialRevisionsByIds(ids: Set<UUID>): List<StoredRevision> {
+        if (ids.isEmpty()) return emptyList()
+        val placeholders = ids.joinToString(",") { "?" }
+        return jdbc.query("SELECT * FROM tutorial_revisions WHERE id IN ($placeholders)", TUTORIAL_REVISION_MAPPER, *ids.toTypedArray())
+    }
+
     override fun listTutorialRevisions(tutorialId: UUID): List<StoredRevision> = jdbc.query(
         "SELECT * FROM tutorial_revisions WHERE tutorial_id = ? ORDER BY revision_number DESC",
         TUTORIAL_REVISION_MAPPER,
@@ -235,7 +259,6 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
     }
 
     override fun reorderTutorials(items: List<Triple<UUID, Int, Int?>>, now: Instant) {
-        jdbc.execute("LOCK TABLE tutorials IN SHARE ROW EXCLUSIVE MODE")
         jdbc.update("UPDATE tutorials SET position = position + 1000000, featured_position = NULL")
         items.forEach { (id, position, featuredPosition) ->
             jdbc.update(

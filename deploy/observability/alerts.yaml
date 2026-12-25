@@ -53,6 +53,13 @@ groups:
         labels: {severity: warning}
         annotations: {summary: "Completion admission rejections are elevated"}
 
+      - alert: KiraCompletionCoordinationErrors
+        expr: |
+          sum(increase(kira_completion_admission_events_total{job="kira-backend",outcome=~"coordination_unavailable|release_unconfirmed"}[15m])) > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "Completion admission coordination failures or unconfirmed releases detected"}
+
       - alert: KiraPublicationFailures
         expr: |
           sum(rate(http_server_requests_seconds_count{job="kira-backend",uri=~".*/(publish|rollback|apply|operational-mode|republish|disable|enable|retire|remove|reconcile)",status=~"5.."}[10m])) > 0

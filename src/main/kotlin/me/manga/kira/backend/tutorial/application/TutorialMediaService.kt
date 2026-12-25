@@ -40,6 +40,9 @@ class TutorialMediaService(
     private val clock: Clock,
     private val transactions: TransactionTemplate,
 ) {
+    private val readOnlyTransactions = TransactionTemplate(requireNotNull(transactions.transactionManager)).apply {
+        isReadOnly = true
+    }
     fun upload(file: MultipartFile): StoredMedia {
         val raw = file.inputStream.use { it.readNBytes(MAX_BYTES + 1) }
         if (raw.size > MAX_BYTES) throw PayloadTooLargeException("tutorial media must not exceed 4 MiB.")
@@ -79,9 +82,8 @@ class TutorialMediaService(
     @Transactional(readOnly = true)
     fun list(): List<StoredMedia> = repository.listMedia()
 
-    @Transactional(readOnly = true)
     fun loadForDelivery(id: UUID): Pair<StoredMedia, ByteArray> {
-        val media = repository.findMedia(id) ?: throw TutorialMediaNotFoundException()
+        val media = readOnlyTransactions.execute { repository.findMedia(id) } ?: throw TutorialMediaNotFoundException()
         val admin = currentUser.getOrNull()?.role == Role.ADMIN
         if (!media.published && !admin) throw TutorialMediaNotFoundException()
         return when (val result = storage.readVerified(media)) {

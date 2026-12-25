@@ -6,16 +6,22 @@ import org.springframework.context.annotation.Lazy
 import org.springframework.stereotype.Service
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
+import java.security.PrivateKey
+import java.security.PublicKey
 import java.security.Signature
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.time.Instant
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
 
 @Service
 @Lazy(false)
 class DocumentSigner(private val properties: KiraSigningProperties) {
-    /** Every running profile needs valid signing material before this bean can be used. */
+    private val verifiedPublicKeysCache = AtomicReference<VerifiedPublicKeys?>()
+    private val activeSigningKeyCache = AtomicReference<ActiveSigningKey?>()
+
+    /** Every running profile needs valid signing and verification material before this bean can be used. */
     @PostConstruct
     fun validateConfiguration() {
         require(properties.enabled) { configurationMessage("kira.signing.enabled must be true") }
@@ -50,27 +56,15 @@ class DocumentSigner(private val properties: KiraSigningProperties) {
      */
     fun signDetached(payload: ByteArray): DetachedSignature? {
         if (!properties.enabled) return null
-        val keyId = requireNotNull(properties.activeKeyId?.takeIf(KEY_ID::matches)) {
-            configurationMessage("kira.signing.active-key-id is required and must match ${KEY_ID.pattern}")
-        }
-        val privateKey = decodePrivate(
-            requireNotNull(properties.privateKey?.takeIf { it.isNotBlank() }) {
-                configurationMessage("kira.signing.private-key is required")
-            },
-        )
-        val publicKey = decodePublic(
-            requireNotNull(publicKeys()[keyId]) {
-                configurationMessage("kira.signing.verification-keys must contain the kira.signing.active-key-id")
-            },
-        )
+        val active = loadActiveSigningKey()
         val signature = try {
             val signer = Signature.getInstance(DocumentSignatureCodec.ALGORITHM)
-            signer.initSign(privateKey)
+            signer.initSign(active.privateKey)
             signer.update(payload)
             val signed = signer.sign()
 
             val verifier = Signature.getInstance(DocumentSignatureCodec.ALGORITHM)
-            verifier.initVerify(publicKey)
+            verifier.initVerify(active.publicKey)
             verifier.update(payload)
             check(verifier.verify(signed)) {
                 configurationMessage("kira.signing.private-key must match the active kira.signing.verification-keys public-key")
@@ -83,33 +77,64 @@ class DocumentSigner(private val properties: KiraSigningProperties) {
 
         return DetachedSignature(
             algorithm = DocumentSignatureCodec.ALGORITHM,
-            keyId = keyId,
+            keyId = active.keyId,
             signatureBase64 = Base64.getEncoder().encodeToString(signature),
         )
     }
 
-    fun publicKeys(): Map<String, String> {
-        val pairs = properties.verificationKeys.map { key ->
+    fun publicKeys(): Map<String, String> = loadVerifiedPublicKeys().encoded
+
+    fun verificationPublicKeys(): Map<String, PublicKey> = loadVerifiedPublicKeys().decoded
+
+    private fun loadActiveSigningKey(): ActiveSigningKey {
+        activeSigningKeyCache.get()?.let { return it }
+        val keyId = requireNotNull(properties.activeKeyId?.takeIf(KEY_ID::matches)) {
+            configurationMessage("kira.signing.active-key-id is required and must match ${KEY_ID.pattern}")
+        }
+        val privateKey = decodePrivate(
+            requireNotNull(properties.privateKey?.takeIf { it.isNotBlank() }) {
+                configurationMessage("kira.signing.private-key is required")
+            },
+        )
+        val publicKey = requireNotNull(loadVerifiedPublicKeys().decoded[keyId]) {
+            configurationMessage("kira.signing.verification-keys must contain the kira.signing.active-key-id")
+        }
+        val active = ActiveSigningKey(keyId, privateKey, publicKey)
+        activeSigningKeyCache.compareAndSet(null, active)
+        return activeSigningKeyCache.get() ?: active
+    }
+
+    private fun loadVerifiedPublicKeys(): VerifiedPublicKeys {
+        verifiedPublicKeysCache.get()?.let { return it }
+        val encoded = linkedMapOf<String, String>()
+        val decoded = linkedMapOf<String, PublicKey>()
+        properties.verificationKeys.forEach { key ->
             require(KEY_ID.matches(key.keyId)) {
                 configurationMessage("kira.signing.verification-keys key-id values must match ${KEY_ID.pattern}")
             }
             require(key.publicKey.isNotBlank()) { configurationMessage("kira.signing.verification-keys public-key values must not be blank") }
-            key.keyId to key.publicKey
+            require(key.publicKey.length <= MAX_PUBLIC_KEY_LENGTH) {
+                configurationMessage("kira.signing.verification-keys public-key values must be Base64 X.509 Ed25519 material")
+            }
+            require(key.keyId !in encoded) {
+                configurationMessage("kira.signing.verification-keys key-id values must be unique")
+            }
+            encoded[key.keyId] = key.publicKey
+            decoded[key.keyId] = decodePublic(key.publicKey)
         }
-        require(pairs.map { it.first }.distinct().size == pairs.size) {
-            configurationMessage("kira.signing.verification-keys key-id values must be unique")
-        }
-        return pairs.toMap().toSortedMap()
+        val verified = VerifiedPublicKeys(encoded.toSortedMap(), decoded.toSortedMap())
+        verifiedPublicKeysCache.compareAndSet(null, verified)
+        return verifiedPublicKeysCache.get() ?: verified
     }
 
-    private fun decodePrivate(value: String) = runCatching {
+    private fun decodePrivate(value: String): PrivateKey = runCatching {
         KeyFactory.getInstance(DocumentSignatureCodec.ALGORITHM)
             .generatePrivate(PKCS8EncodedKeySpec(Base64.getDecoder().decode(value)))
     }.getOrElse {
         throw IllegalArgumentException(configurationMessage("kira.signing.private-key must be Base64 PKCS#8 Ed25519 material"))
     }
 
-    private fun decodePublic(value: String) = runCatching {
+    private fun decodePublic(value: String): PublicKey = runCatching {
         KeyFactory.getInstance(DocumentSignatureCodec.ALGORITHM)
             .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(value)))
     }.getOrElse {
@@ -118,8 +143,13 @@ class DocumentSigner(private val properties: KiraSigningProperties) {
 
     private fun configurationMessage(message: String) = "$message; see docs/LOCAL_DEV.md#local-document-signing"
 
+    private data class VerifiedPublicKeys(val encoded: Map<String, String>, val decoded: Map<String, PublicKey>)
+
+    private data class ActiveSigningKey(val keyId: String, val privateKey: PrivateKey, val publicKey: PublicKey)
+
     private companion object {
         val KEY_ID = Regex("[A-Za-z0-9._-]{1,64}")
+        const val MAX_PUBLIC_KEY_LENGTH = 512
     }
 }
 

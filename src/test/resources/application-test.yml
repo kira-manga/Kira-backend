@@ -32,4 +32,4 @@ kira:
     per-user-daily-quota: 0
   tutorial:
     seed-enabled: false
-    media-directory: ${java.io.tmpdir}/kira-tutorial-media-tests
+    # Per-JVM unique temp directory is injected by AbstractIntegrationTest (@DynamicPropertySource).

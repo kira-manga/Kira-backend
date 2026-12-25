@@ -43,6 +43,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.AbstractPlatformTransactionManager
 import org.springframework.transaction.support.DefaultTransactionStatus
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
@@ -174,11 +175,16 @@ class TutorialMediaCacheControlTest {
     ): MockHttpServletResponse {
         // A known row and existing owned file keep denial cases from passing because an asset is missing.
         val selected = metadata.copy(published = published)
-        `when`(repository.findMedia(mediaId)).thenReturn(selected)
+        `when`(repository.findMedia(mediaId)).thenAnswer {
+            assertTrue(TransactionSynchronizationManager.isActualTransactionActive())
+            assertTrue(TransactionSynchronizationManager.isCurrentTransactionReadOnly())
+            selected
+        }
         val path = mediaDirectory.resolve(metadata.storageFilename)
         assertTrue(Files.isRegularFile(path))
         assertArrayEquals(mediaBytes, Files.readAllBytes(path))
         `when`(storage.readVerified(selected)).thenAnswer {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive(), "storage read must occur after releasing DB transaction")
             if (readIssue != null) {
                 MediaReadResult.Unavailable(readIssue)
             } else {

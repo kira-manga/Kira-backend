@@ -31,6 +31,11 @@ spring:
       max-file-size: 4MB
       max-request-size: 5MB
 
+  task:
+    scheduling:
+      pool:
+        size: 2
+
 kira:
   signing:
     # Required in every running profile. Explicit aliases also support local development.
@@ -56,6 +61,12 @@ logging:
     level: "%5p [%X{requestId:-}]"
 
 management:
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: false
+      slo:
+        http.server.requests: 50ms, 100ms, 250ms, 500ms, 1s, 2500ms, 5s
   health:
     # Disable Boot's unconditional Redis probe. The topology-aware coordination indicator checks
     # Redis only when authentication or completion coordination is configured to require it.

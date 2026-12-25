@@ -75,6 +75,9 @@ internal object ProductionSecurityPolicy {
                 "kira.completion.api-key is required and must be at least $MIN_PROVIDER_KEY_LENGTH characters"
             }
             completion.requireDefaultModel()
+            require(completion.instanceCount >= throttle.instanceCount) {
+                "kira.completion.instance-count must be at least kira.security.throttle.instance-count"
+            }
             if (completion.instanceCount > 1) {
                 require(completion.coordinationBackend == "redis") {
                     "Multiple completion instances require Redis coordination"

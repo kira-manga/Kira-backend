@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
       - name: Allocate only this job's Gradle home
         id: gradle_home
         shell: bash
@@ -59,14 +61,19 @@ jobs:
             exit 0
           fi
           # Use only the installed wrapper distribution; cleanup must never download it.
+          gradle_dist="$(sed -n 's|^distributionUrl=.*/\(gradle-[0-9][0-9.]*-[a-z]*\)\.zip$|\1|p' gradle/wrapper/gradle-wrapper.properties)"
+          test -n "$gradle_dist"
+          gradle_dir="${gradle_dist%-*}"
           shopt -s nullglob
-          bins=("$GRADLE_USER_HOME"/wrapper/dists/gradle-8.14.5-bin/*/gradle-8.14.5/bin/gradle)
+          bins=("$GRADLE_USER_HOME"/wrapper/dists/"$gradle_dist"/*/"$gradle_dir"/bin/gradle)
           test "${#bins[@]}" -eq 1
           gradle="$(realpath -e -- "${bins[0]}")"
           [[ "$gradle" == "$GRADLE_USER_HOME/"* ]] && test -f "$gradle" && test -x "$gradle"
           timeout --kill-after=5s 60s "$gradle" --stop
       - name: Offline image promotion, shared receiver and selected backup contracts
         run: python3 -B -m unittest discover -s scripts/ci -p 'test_*.py' -v
+      - name: Server3 offline verification helpers
+        run: python3 -B -m unittest discover -s deploy/server3 -p 'test_*.py' -v
       - name: Upload test and coverage reports
         id: reports
         if: always()
@@ -110,6 +117,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Allocate only this job's Gradle home
         id: gradle_home
         shell: bash
@@ -146,8 +154,11 @@ jobs:
             exit 0
           fi
           # Use only the installed wrapper distribution; cleanup must never download it.
+          gradle_dist="$(sed -n 's|^distributionUrl=.*/\(gradle-[0-9][0-9.]*-[a-z]*\)\.zip$|\1|p' gradle/wrapper/gradle-wrapper.properties)"
+          test -n "$gradle_dist"
+          gradle_dir="${gradle_dist%-*}"
           shopt -s nullglob
-          bins=("$GRADLE_USER_HOME"/wrapper/dists/gradle-8.14.5-bin/*/gradle-8.14.5/bin/gradle)
+          bins=("$GRADLE_USER_HOME"/wrapper/dists/"$gradle_dist"/*/"$gradle_dir"/bin/gradle)
           test "${#bins[@]}" -eq 1
           gradle="$(realpath -e -- "${bins[0]}")"
           [[ "$gradle" == "$GRADLE_USER_HOME/"* ]] && test -f "$gradle" && test -x "$gradle"
@@ -252,6 +263,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Build exact-SHA production image
         id: image

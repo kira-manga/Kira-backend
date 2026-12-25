@@ -54,6 +54,7 @@ internal class ClientCatalogFixture {
         `when`(catalogs.findByRevision(anyLong())).thenAnswer { manifestRows[it.getArgument<Long>(0)] }
         `when`(catalogs.findPublishedArtifact(artifact.api, artifact.sourceRevision)).thenReturn(artifact)
         `when`(signer.publicKeys()).thenReturn(mapOf(KEY_ID to Base64.getEncoder().encodeToString(keys.public.encoded)))
+        `when`(signer.verificationPublicKeys()).thenReturn(mapOf(KEY_ID to keys.public))
     }
 
     fun config() = KiraClientCatalogProperties(

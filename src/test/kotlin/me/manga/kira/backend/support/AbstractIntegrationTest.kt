@@ -12,6 +12,8 @@ import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
+import java.nio.file.Files
+import java.nio.file.Path
 import java.security.KeyPairGenerator
 import java.util.Base64
 
@@ -99,10 +101,23 @@ abstract class AbstractIntegrationTest {
         // 3) Fresh sequence state (last_value NULL → next = START value 100).
         jdbcTemplate.execute("ALTER SEQUENCE seq_document_revision RESTART")
         authThrottleService.clearAll()
+        if (Files.isDirectory(tutorialMediaDirectory)) {
+            Files.list(tutorialMediaDirectory).use { entries ->
+                entries.forEach { entry -> entry.toFile().deleteRecursively() }
+            }
+        }
     }
 
     companion object {
         private val signingKeyPair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        private val tutorialMediaDirectory: Path =
+            Files.createTempDirectory("kira-tutorial-media-tests-").also { directory ->
+                Runtime.getRuntime().addShutdownHook(
+                    Thread {
+                        runCatching { directory.toFile().deleteRecursively() }
+                    },
+                )
+            }
 
         @JvmStatic
         @DynamicPropertySource
@@ -113,6 +128,9 @@ abstract class AbstractIntegrationTest {
             registry.add("kira.signing.verification-keys[0].key-id") { "test-ephemeral" }
             registry.add("kira.signing.verification-keys[0].public-key") {
                 Base64.getEncoder().encodeToString(signingKeyPair.public.encoded)
+            }
+            registry.add("kira.tutorial.media-directory") {
+                tutorialMediaDirectory.toAbsolutePath().normalize().toString()
             }
         }
 

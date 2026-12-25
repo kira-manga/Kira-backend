@@ -126,6 +126,33 @@ class ProductionSecurityPolicyTest {
         }
     }
 
+    @Test
+    fun `enabled production completion requires instance count at least throttle instance count`() {
+        val multiReplicaSecurity = secureProperties().copy(
+            throttle = KiraSecurityProperties.Throttle(backend = "redis", instanceCount = 2),
+        )
+        assertThrows<IllegalArgumentException> {
+            ProductionSecurityPolicy.validate(
+                activeProfiles = setOf("prod"),
+                auth = KiraAuthProperties(registrationEnabled = false),
+                security = multiReplicaSecurity,
+                datasourceUrl = "jdbc:postgresql://db.internal/kira?sslmode=verify-full",
+                redisUrl = "rediss://redis.internal:6379",
+                completion = configuredCompletion("policy-test-model").copy(coordinationBackend = "memory", instanceCount = 1),
+            )
+        }
+        assertDoesNotThrow {
+            ProductionSecurityPolicy.validate(
+                activeProfiles = setOf("prod"),
+                auth = KiraAuthProperties(registrationEnabled = false),
+                security = multiReplicaSecurity,
+                datasourceUrl = "jdbc:postgresql://db.internal/kira?sslmode=verify-full",
+                redisUrl = "rediss://redis.internal:6379",
+                completion = configuredCompletion("policy-test-model").copy(coordinationBackend = "redis", instanceCount = 2),
+            )
+        }
+    }
+
     private fun configuredCompletion(model: String?) = KiraCompletionProperties(
         enabled = true,
         provider = "http",
