@@ -197,6 +197,41 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaises(release.Refused):
                     release.validate_archive(write_image(self.root, mutated), tag, backend=True, expected_id=identity)
 
+    def test_containerd_oci_manifest_annotations_and_manifest_id_matching(self):
+        config_id, tag, files = tiny_image(oci=True, compressed=True)
+        index = json.loads(files['index.json'])
+        old_digest = index['manifests'][0]['digest']
+        oci = json.loads(files.pop('blobs/sha256/' + old_digest[7:]))
+        oci['annotations'] = {
+            'org.opencontainers.image.base.name': 'docker.io/library/eclipse-temurin:21-jre-alpine',
+            'org.opencontainers.image.base.digest': 'sha256:' + '9' * 64,
+        }
+        oci_raw = release.canonical(oci)
+        manifest_id = 'sha256:' + release.digest(oci_raw)
+        files['blobs/sha256/' + manifest_id[7:]] = oci_raw
+        index['manifests'][0]['digest'] = manifest_id
+        index['manifests'][0]['size'] = len(oci_raw)
+        files['index.json'] = release.canonical(index)
+        archive = write_image(self.root, files)
+        # Accepts BOTH OCI manifest digest (Docker 29 containerd) AND image config digest (Docker 28 overlay2)
+        image_by_manifest, _ = release.validate_archive(archive, tag, backend=True, expected_id=manifest_id)
+        self.assertEqual(image_by_manifest['id'], manifest_id)
+        image_by_config, _ = release.validate_archive(archive, tag, backend=True, expected_id=config_id)
+        self.assertEqual(image_by_config['id'], config_id)
+        # Rejects forbidden Docker referrer/attestation annotations
+        bad_ann = copy.deepcopy(files)
+        bad_oci = json.loads(bad_ann.pop('blobs/sha256/' + manifest_id[7:]))
+        bad_oci['annotations']['vnd.docker.reference.type'] = 'attestation-manifest'
+        bad_raw = release.canonical(bad_oci)
+        bad_id = 'sha256:' + release.digest(bad_raw)
+        bad_ann['blobs/sha256/' + bad_id[7:]] = bad_raw
+        bad_index = json.loads(bad_ann['index.json'])
+        bad_index['manifests'][0]['digest'] = bad_id
+        bad_index['manifests'][0]['size'] = len(bad_raw)
+        bad_ann['index.json'] = release.canonical(bad_index)
+        with self.assertRaises(release.Refused):
+            release.validate_archive(write_image(self.root, bad_ann), tag, backend=True, expected_id=bad_id)
+
     def test_tar_identity_conflicts_are_rejected_before_load(self):
         identity, tag, original = tiny_image(oci=True)
         mutators = [
