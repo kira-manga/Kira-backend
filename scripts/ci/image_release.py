@@ -31,6 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 REPOSITORY = 'kira-manga/Kira-backend'
 REPOSITORY_ID = 1304735394
@@ -330,13 +331,62 @@ def docker_tar(path, tag, backend):
         keys(rootfs, 'type diff_ids')
         need(rootfs['type'] == 'layers' and type(rootfs['diff_ids']) is list
              and len(rootfs['diff_ids']) == len(layers), 'invalid image layer chain')
+        def gunzip_digest(offset, member_size, budget):
+            stream.seek(offset)
+            remaining, produced, checksum = member_size, 0, hashlib.sha256()
+            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                while remaining > 0 or decompressor.unused_data:
+                    if decompressor.eof:
+                        tail = decompressor.unused_data
+                        if not tail:
+                            tail = stream.read(min(65536, remaining))
+                            need(bool(tail), 'layer bytes/DiffID mismatch')
+                            remaining -= len(tail)
+                        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        chunk = tail
+                    else:
+                        chunk = stream.read(min(65536, remaining))
+                        need(bool(chunk), 'layer bytes/DiffID mismatch')
+                        remaining -= len(chunk)
+                    while chunk:
+                        out = decompressor.decompress(chunk, budget - produced + 1)
+                        produced += len(out)
+                        need(produced <= budget, 'layer bytes/DiffID mismatch')
+                        checksum.update(out)
+                        if decompressor.eof:
+                            chunk = decompressor.unused_data
+                            if chunk:
+                                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        else:
+                            chunk = b''
+                tail_out = decompressor.flush()
+                produced += len(tail_out)
+                need(decompressor.eof and not decompressor.unused_data
+                     and 0 < produced <= budget, 'layer bytes/DiffID mismatch')
+                checksum.update(tail_out)
+            except zlib.error:
+                raise Refused('layer bytes/DiffID mismatch') from None
+            return checksum.hexdigest(), produced
+
+        decompressed_budget = MAX_TAR
+        layer_compressed = []
         for layer, expected in zip(layers, rootfs['diff_ids']):
             image_id(expected)
-            need(layer in entries and entries[layer][2] == expected[7:]
-                 and (layer == 'blobs/sha256/' + expected[7:]
-                      or re.fullmatch(r'[0-9a-f]{64}/layer.tar', layer)), 'layer bytes/DiffID mismatch')
-        # This supported Docker-save profile carries uncompressed layer tars. Do
-        # not accept a compressed/foreign layer via an unverified alternative index.
+            need(layer in entries, 'layer bytes/DiffID mismatch')
+            offset, member_size, blob_sha = entries[layer]
+            if blob_sha == expected[7:] and (layer == 'blobs/sha256/' + expected[7:]
+                                             or re.fullmatch(r'[0-9a-f]{64}/layer.tar', layer)):
+                layer_compressed.append(False)
+            else:
+                # Docker's containerd image store exports gzip-compressed OCI layer blobs under
+                # blobs/sha256/<compressed-digest>; verify BOTH blob content addressing and the
+                # bounded streaming decompressed DiffID.
+                need(layer == 'blobs/sha256/' + blob_sha, 'layer bytes/DiffID mismatch')
+                uncompressed_sha, produced = gunzip_digest(offset, member_size, decompressed_budget)
+                need(uncompressed_sha == expected[7:], 'layer bytes/DiffID mismatch')
+                decompressed_budget -= produced
+                layer_compressed.append(True)
         platform = {'os': config.get('os'), 'architecture': config.get('architecture')}
         need(all(isinstance(x, str) and re.fullmatch(r'[a-z0-9_]{1,32}', x) for x in platform.values()),
              'invalid image platform')
@@ -365,10 +415,12 @@ def docker_tar(path, tag, backend):
                         accepted += (tag.split(':')[1],)
                     need(val in accepted, 'alternative tag mismatch')
 
-        layer_types = ('application/vnd.oci.image.layer.v1.tar', 'application/vnd.docker.image.rootfs.diff.tar')
+        uncompressed_types = ('application/vnd.oci.image.layer.v1.tar', 'application/vnd.docker.image.rootfs.diff.tar')
+        compressed_types = ('application/vnd.oci.image.layer.v1.tar+gzip', 'application/vnd.docker.image.rootfs.diff.tar.gzip')
+        expected_layer_types = [compressed_types if compressed else uncompressed_types for compressed in layer_compressed]
         sources = item.get('LayerSources') or {}
         need(type(sources) is dict and set(sources) <= set(rootfs['diff_ids']), 'unexpected layer sources')
-        for layer, diff_id in zip(layers, rootfs['diff_ids']):
+        for layer, diff_id, layer_types in zip(layers, rootfs['diff_ids'], expected_layer_types):
             if diff_id in sources:
                 descriptor(sources[diff_id], layer, layer_types)
         if 'index.json' in entries or 'oci-layout' in entries:
@@ -390,7 +442,7 @@ def docker_tar(path, tag, backend):
                  and type(oci['layers']) is list and len(oci['layers']) == len(layers), 'inconsistent OCI image')
             descriptor(oci['config'], config_name,
                        ('application/vnd.oci.image.config.v1+json', 'application/vnd.docker.container.image.v1+json'))
-            for value, layer in zip(oci['layers'], layers):
+            for value, layer, layer_types in zip(oci['layers'], layers, expected_layer_types):
                 descriptor(value, layer, layer_types)
             used.update(('index.json', 'oci-layout', oci_path))
         if 'repositories' in entries:
@@ -769,7 +821,12 @@ def produce(directory, ctx):
     print('Image produce boundary: reinspect-built', flush=True)
     inspect_image(tag, identity)  # The tag saved below still identifies the smoked object.
     if ctx['event'] != 'push' or ctx['ref'] != 'refs/heads/main':
-        print('Exact-ID smoke passed; non-main/PR output is not a production candidate')
+        plain = directory / 'image.tar'
+        with plain.open('xb') as target:
+            command(['docker', 'save', tag], seconds=180, maximum=MAX_TAR, output=target)
+        docker_tar(plain, tag, True)
+        plain.unlink()
+        print('Exact-ID smoke and archive check passed; non-main/PR output is not a production candidate')
         return
     workflow_context(ctx, CI, 'push')
     need(command(['git', 'rev-parse', 'HEAD']).decode().strip() == ctx['sha'], 'producer checkout changed')

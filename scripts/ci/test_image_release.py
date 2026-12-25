@@ -64,7 +64,7 @@ def permissive_default_acl(directory):
         acl.acl_free(value)
 
 
-def tiny_image(component='backend', variant='A', *, oci=False, legacy=False):
+def tiny_image(component='backend', variant='A', *, oci=False, legacy=False, compressed=False):
     layer = io.BytesIO()
     with tarfile.open(fileobj=layer, mode='w', format=tarfile.USTAR_FORMAT) as bundle:
         data = variant.encode()
@@ -75,6 +75,8 @@ def tiny_image(component='backend', variant='A', *, oci=False, legacy=False):
         bundle.addfile(link)
     layer = layer.getvalue()
     diff = release.digest(layer)
+    blob = gzip.compress(layer, mtime=0) if compressed else layer
+    blob_digest = release.digest(blob)
     tag = 'kira-' + component + ':' + SHA
     config = {'os': 'linux', 'architecture': 'amd64',
               'config': {'User': '10001:10001' if component == 'backend' else 'node'},
@@ -85,11 +87,12 @@ def tiny_image(component='backend', variant='A', *, oci=False, legacy=False):
     config_raw = release.canonical(config)
     identity = 'sha256:' + release.digest(config_raw)
     config_name = 'blobs/sha256/' + identity[7:] if oci else identity[7:] + '.json'
-    layer_name = 'blobs/sha256/' + diff
-    files = {config_name: config_raw, layer_name: layer}
+    layer_name = 'blobs/sha256/' + blob_digest
+    files = {config_name: config_raw, layer_name: blob}
     manifest = [{'Config': config_name, 'RepoTags': [tag], 'Layers': [layer_name]}]
     if oci:
-        layer_desc = {'mediaType': 'application/vnd.oci.image.layer.v1.tar', 'digest': 'sha256:' + diff, 'size': len(layer)}
+        layer_type = 'application/vnd.oci.image.layer.v1.tar+gzip' if compressed else 'application/vnd.oci.image.layer.v1.tar'
+        layer_desc = {'mediaType': layer_type, 'digest': 'sha256:' + blob_digest, 'size': len(blob)}
         image = {'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.manifest.v1+json',
                  'config': {'mediaType': 'application/vnd.oci.image.config.v1+json', 'digest': identity, 'size': len(config_raw)},
                  'layers': [layer_desc]}
@@ -101,7 +104,7 @@ def tiny_image(component='backend', variant='A', *, oci=False, legacy=False):
                           'annotations': {'io.containerd.image.name': 'docker.io/library/' + tag,
                                           'org.opencontainers.image.ref.name': SHA}}]})
         manifest[0]['LayerSources'] = {'sha256:' + diff: layer_desc}
-        files['repositories'] = release.canonical({'kira-' + component: {SHA: diff}})
+        files['repositories'] = release.canonical({'kira-' + component: {SHA: blob_digest}})
     if legacy:
         value = release.canonical({'id': 'c' * 64, 'os': 'linux', 'config': config['config']})
         files['blobs/sha256/' + release.digest(value)] = value
@@ -151,14 +154,48 @@ class ArchiveTests(unittest.TestCase):
         self.root = Path(self.temp.name)
 
     def test_supported_docker_profiles_and_sibling_user(self):
-        for component, oci, legacy in [('backend', False, False), ('backend', True, True), ('web', True, True), ('admin', False, False)]:
-            with self.subTest(component=component, oci=oci):
-                identity, tag, files = tiny_image(component, oci=oci, legacy=legacy)
+        for component, oci, legacy, compressed in [
+            ('backend', False, False, False),
+            ('backend', True, True, False),
+            ('backend', True, True, True),
+            ('web', True, True, False),
+            ('admin', False, False, False),
+        ]:
+            with self.subTest(component=component, oci=oci, compressed=compressed):
+                identity, tag, files = tiny_image(component, oci=oci, legacy=legacy, compressed=compressed)
                 archive = write_image(self.root, files)
                 image, result = release.validate_archive(archive, tag, backend=component == 'backend', expected_id=identity)
                 self.assertEqual(image['id'], identity)
                 self.assertEqual(result['sha256'], release.digest(archive.read_bytes()))
                 if component != 'backend': self.assertIsNone(image['revision'])
+
+    def test_compressed_oci_layer_tamper_and_mediatype_conflicts_are_rejected(self):
+        identity, tag, original = tiny_image(oci=True, compressed=True)
+        layer_path = json.loads(original['manifest.json'])[0]['Layers'][0]
+        wrong_gzip = gzip.compress(b'tampered-uncompressed-tar', mtime=0)
+        wrong_path = 'blobs/sha256/' + release.digest(wrong_gzip)
+        # 1) Valid gzip whose decompressed DiffID does not match rootfs.diff_ids
+        bad_diff = copy.deepcopy(original)
+        bad_diff.pop(layer_path)
+        bad_diff[wrong_path] = wrong_gzip
+        manifest = json.loads(bad_diff['manifest.json'])
+        manifest[0]['Layers'] = [wrong_path]
+        bad_diff['manifest.json'] = release.canonical(manifest)
+        # 2) Trailing non-gzip garbage appended to compressed layer
+        trailing = copy.deepcopy(original)
+        trailing[layer_path] = trailing[layer_path] + b'junk'
+        # 3) Compressed layer mislabeled as uncompressed mediaType
+        wrong_media = copy.deepcopy(original)
+        for name, value in list(wrong_media.items()):
+            if b'application/vnd.oci.image.layer.v1.tar+gzip' in value:
+                wrong_media[name] = value.replace(
+                    b'application/vnd.oci.image.layer.v1.tar+gzip',
+                    b'application/vnd.oci.image.layer.v1.tar',
+                )
+        for label, mutated in (('wrong_diff', bad_diff), ('trailing_garbage', trailing), ('wrong_media_type', wrong_media)):
+            with self.subTest(case=label):
+                with self.assertRaises(release.Refused):
+                    release.validate_archive(write_image(self.root, mutated), tag, backend=True, expected_id=identity)
 
     def test_tar_identity_conflicts_are_rejected_before_load(self):
         identity, tag, original = tiny_image(oci=True)
