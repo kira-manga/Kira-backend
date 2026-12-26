@@ -4,6 +4,7 @@ import me.manga.kira.backend.config.KiraSecurityProperties
 import me.manga.kira.backend.user.domain.UserRepository
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.core.annotation.Order
 import org.springframework.core.env.Environment
 import org.springframework.http.HttpMethod
 import org.springframework.security.authorization.AuthorizationManager
@@ -74,7 +75,29 @@ class SecurityConfig(private val environment: Environment) {
         return decoder
     }
 
+    /**
+     * Dedicated stateless filter chain for installation-authenticated complaint endpoints.
+     * Installation bearer JWTs carry audience `kira-complaints` and authenticate against
+     * `complaint_installations` inside the complaint controllers rather than the `users` table.
+     */
     @Bean
+    @Order(1)
+    fun installationSecurityFilterChain(http: HttpSecurity): SecurityFilterChain {
+        http {
+            securityMatcher("/api/v1/installations/**", "/api/v1/complaints/**", "/api/v1/complaint-operations/**")
+            csrf { disable() }
+            httpBasic { disable() }
+            formLogin { disable() }
+            sessionManagement { sessionCreationPolicy = SessionCreationPolicy.STATELESS }
+            authorizeHttpRequests {
+                authorize(anyRequest, permitAll)
+            }
+        }
+        return http.build()
+    }
+
+    @Bean
+    @Order(2)
     @Suppress("LongMethod")
     fun securityFilterChain(
         http: HttpSecurity,

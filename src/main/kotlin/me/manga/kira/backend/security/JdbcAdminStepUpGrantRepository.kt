@@ -31,16 +31,18 @@ class JdbcAdminStepUpGrantRepository(private val jdbc: JdbcTemplate) : AdminStep
         )
     }
 
-    override fun consume(userId: UUID, tokenHash: String, scope: String, usedAt: Instant): Boolean = jdbc.update(
+    override fun consumeGrantId(userId: UUID, tokenHash: String, scope: String, usedAt: Instant): UUID? = jdbc.query(
         """
             UPDATE admin_step_up_grants
             SET used_at = ?
             WHERE user_id = ? AND token_hash = ? AND scope = ? AND used_at IS NULL AND expires_at > ?
+            RETURNING id
         """.trimIndent(),
+        { rs, _ -> rs.getObject("id", UUID::class.java) },
         Timestamp.from(usedAt),
         userId,
         tokenHash,
         scope,
         Timestamp.from(usedAt),
-    ) == 1
+    ).singleOrNull()
 }

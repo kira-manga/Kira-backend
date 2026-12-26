@@ -78,6 +78,9 @@ data class KiraCompletionProperties(
     /** Rows deleted per cleanup transaction to bound locks and WAL bursts. */
     @field:Positive
     val cleanupBatchSize: Int = 1_000,
+    /** Maximum batches executed per scheduled cleanup run to bound wall time while draining backlogs. */
+    @field:Positive
+    val cleanupMaxBatches: Int = 20,
 ) {
     init {
         require(!timeout.isZero && !timeout.isNegative) { "kira.completion.timeout must be positive" }

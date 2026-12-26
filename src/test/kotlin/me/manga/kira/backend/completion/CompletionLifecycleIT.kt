@@ -339,11 +339,19 @@ class CompletionLifecycleIT : AbstractIntegrationTest() {
             )
             start.await(5, TimeUnit.SECONDS)
             val publication = publisher.get(5, TimeUnit.SECONDS)
-            assertEquals(1, cleanup.get(5, TimeUnit.SECONDS))
-            if (publication.isSuccess) {
+            val deleted = cleanup.get(5, TimeUnit.SECONDS)
+            if (deleted == 0) {
+                // SKIP LOCKED avoided waiting on the concurrent publisher; the next cleanup pass removes it.
+                assertTrue(publication.isSuccess)
                 assertTrue(publication.getOrThrow().won)
+                assertEquals(1, retention.cleanExpired())
             } else {
-                assertTrue(publication.exceptionOrNull() is IllegalStateException)
+                assertEquals(1, deleted)
+                if (publication.isSuccess) {
+                    assertTrue(publication.getOrThrow().won)
+                } else {
+                    assertTrue(publication.exceptionOrNull() is IllegalStateException)
+                }
             }
             assertNull(snapshot(id))
             assertPair(id)

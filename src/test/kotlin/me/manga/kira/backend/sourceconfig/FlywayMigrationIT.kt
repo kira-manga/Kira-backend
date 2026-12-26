@@ -25,7 +25,7 @@ import java.sql.SQLException
 class FlywayMigrationIT : AbstractIntegrationTest() {
 
     @Test
-    fun `flyway history is exactly V1 through V13 then V13_1 V13_2 V13_3 in version order`() {
+    fun `flyway history is exactly V1 through V13 then V13_1 V13_2 V13_3 V14 V15 in version order`() {
         val versions =
             jdbcTemplate.queryForList(
                 "SELECT version FROM flyway_schema_history " +
@@ -33,7 +33,7 @@ class FlywayMigrationIT : AbstractIntegrationTest() {
                     "ORDER BY installed_rank",
                 String::class.java,
             )
-        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3"), versions)
+        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15"), versions)
     }
 
     @Test

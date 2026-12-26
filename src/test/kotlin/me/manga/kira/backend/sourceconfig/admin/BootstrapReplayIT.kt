@@ -74,7 +74,7 @@ class BootstrapReplayIT : AbstractAdminSourceIT() {
         // admitPayload owns strict parsing too, so its guard also detects re-entering initial parsing.
         policy.rejectCalls.set(true)
 
-        val replay = mockMvc.postBootstrap(raw, retryToken).andExpect { status { isOk() } }.andReturn().response
+        val replay = mockMvc.postBootstrap(raw, retryToken, stepUpProofs = listOf(issueStepUp(retryToken))).andExpect { status { isOk() } }.andReturn().response
         assertEquals(originResponse, objectMapper.readTree(replay.contentAsByteArray))
         assertEquals(
             origin,
@@ -89,7 +89,7 @@ class BootstrapReplayIT : AbstractAdminSourceIT() {
             raw + byteArrayOf('\n'.code.toByte()), // same JSON semantics, different exact bytes
             raw + byteArrayOf(0xff.toByte()), // invalid UTF-8: COMPLETE dispatch precedes decoding
         ).forEach { differentRaw ->
-            mockMvc.postBootstrap(differentRaw, retryToken).andExpect {
+            mockMvc.postBootstrap(differentRaw, retryToken, stepUpProofs = listOf(issueStepUp(retryToken))).andExpect {
                 status { isConflict() }
                 jsonPath("$.errors[0].code") { value(BOOTSTRAP_REJECTED) }
             }

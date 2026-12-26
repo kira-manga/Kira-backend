@@ -6,6 +6,7 @@ import me.manga.kira.backend.common.GlobalExceptionHandler
 import me.manga.kira.backend.security.AdminStepUpService
 import me.manga.kira.backend.sourceconfig.application.BundledImportService
 import me.manga.kira.backend.sourceconfig.application.SourceAdminService
+import me.manga.kira.backend.sourceconfig.application.SourceCatalogQueryService
 import me.manga.kira.backend.sourceconfig.application.SourceNotFoundException
 import me.manga.kira.backend.sourceconfig.application.SourceOperationalModeService
 import me.manga.kira.backend.sourceconfig.domain.HistoryWindow
@@ -45,7 +46,13 @@ class AdminHistoryControllerTest {
     fun setUp() {
         mvc =
             MockMvcBuilders.standaloneSetup(
-                AdminDocumentsController(service, DocumentResponseWriter(), mock(AdminStepUpService::class.java)),
+                AdminDocumentsController(
+                    service,
+                    DocumentResponseWriter(),
+                    mock(AdminStepUpService::class.java),
+                    mock(SourceCatalogQueryService::class.java),
+                    SourceCatalogV2ResponseWriter(),
+                ),
                 AdminSourcesController(
                     service,
                     mock(SourceOperationalModeService::class.java),

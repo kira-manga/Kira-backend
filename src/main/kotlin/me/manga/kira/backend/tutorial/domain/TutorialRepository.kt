@@ -54,6 +54,7 @@ interface TutorialRepository {
     fun findMediaByChecksum(checksum: String): StoredMedia?
     fun listMedia(): List<StoredMedia>
     fun listMedia(limit: Int): List<StoredMedia>
+    fun listMedia(limit: Int, offset: Int): List<StoredMedia>
     fun mediaReferenceCount(id: UUID): Int
     fun deleteMedia(id: UUID): Boolean
     fun countInvalidPublishedTutorialReferences(): Int

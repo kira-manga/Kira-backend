@@ -21,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.Answers
 import org.mockito.Mockito.mock
+import org.springframework.core.io.ClassPathResource
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory
@@ -182,7 +183,8 @@ class RedisCoordinationIT {
         assertEquals("AUTH_THROTTLE_UNAVAILABLE", error.code)
         assertFalse(exists(identityKey()))
         assertFalse(exists("${identityKey()}:attempts"))
-        assertFalse(exists(INDEX))
+        assertFalse(exists(EVICTABLE_INDEX))
+        assertFalse(exists(PROTECTED_INDEX))
     }
 
     @Test
@@ -198,7 +200,7 @@ class RedisCoordinationIT {
         assertThrows<TooManyRequestsException> { first.checkRegistrationAllowed("192.0.2.2") }
         assertThrows<TooManyRequestsException> { second.beginLoginAttempt("other@example.com", IP) }
         held.complete(true)
-        assertEquals(3L, template.opsForZSet().zCard(INDEX))
+        assertEquals(3L, totalIndexed())
     }
 
     @Test
@@ -213,22 +215,87 @@ class RedisCoordinationIT {
         )
         val held = first.beginLoginAttempt(EMAIL, IP)
         first.checkRegistrationAllowed("192.0.2.2")
-        assertTrue(ttl(INDEX) > 500)
+        assertTrue(ttl(PROTECTED_INDEX) > 500)
         assertTrue(ttl(identityKey()) > 500)
         assertThrows<TooManyRequestsException> { second.checkRegistrationAllowed("192.0.2.3") }
         awaitExpired(registrationKey("192.0.2.2"))
-        assertTrue(exists(INDEX))
+        assertTrue(exists(PROTECTED_INDEX))
         assertTrue(exists("${identityKey()}:attempts"))
         held.complete(false)
         assertFalse(exists("${identityKey()}:attempts"))
         second.checkRegistrationAllowed("192.0.2.3")
         awaitExpired(registrationKey("192.0.2.3"))
-        assertTrue(exists(INDEX))
+        assertTrue(exists(PROTECTED_INDEX))
         assertTrue(exists(identityKey())) // Block outlives the 300ms failure window.
         first.checkRegistrationAllowed("192.0.2.4")
         assertThrows<TooManyRequestsException> { second.beginLoginAttempt(EMAIL, IP) }
-        assertEquals(3L, template.opsForZSet().zCard(INDEX))
+        assertEquals(3L, totalIndexed())
         assertEquals("0", field(identityKey(), "failures"))
+    }
+
+    @Test
+    fun `64+ blocked buckets at capacity never starve eviction of evictable buckets`() {
+        val blockedCount = 70
+        val evictableCount = 4
+        val (first, second) = services(
+            KiraSecurityProperties.Throttle(
+                maxEntries = blockedCount + evictableCount,
+                loginFailureThreshold = 1,
+                loginIpFailureThreshold = 100,
+                loginInitialBlock = Duration.ofSeconds(30),
+                loginMaxBlock = Duration.ofSeconds(60),
+                loginFailureWindow = Duration.ofSeconds(30),
+                registrationMaxPerWindow = 2,
+                registrationWindow = Duration.ofSeconds(30),
+            ),
+        )
+        // Saturate 70 registration buckets so they sit in the protected ZSET (>64 head-of-line threshold).
+        repeat(blockedCount) { i ->
+            val ip = "198.51.100.$i"
+            first.checkRegistrationAllowed(ip)
+            first.checkRegistrationAllowed(ip)
+        }
+        assertEquals(blockedCount.toLong(), zCard(PROTECTED_INDEX))
+        assertEquals(0L, zCard(EVICTABLE_INDEX))
+
+        // Add 4 non-saturated (evictable) buckets to reach exact capacity.
+        repeat(evictableCount) { i ->
+            first.checkRegistrationAllowed("203.0.113.$i")
+        }
+        assertEquals(blockedCount.toLong(), zCard(PROTECTED_INDEX))
+        assertEquals(evictableCount.toLong(), zCard(EVICTABLE_INDEX))
+
+        // A brand-new login requires 2 new slots; v3 evicts 2 entries from evictable without starvation.
+        second.beginLoginAttempt("fresh-user@example.com", "192.0.2.99").complete(true)
+        assertEquals((blockedCount + evictableCount).toLong(), totalIndexed())
+        // All 70 blocked buckets remain protected and blocked.
+        assertThrows<TooManyRequestsException> { second.checkRegistrationAllowed("198.51.100.0") }
+        assertThrows<TooManyRequestsException> { second.checkRegistrationAllowed("198.51.100.69") }
+    }
+
+    @Test
+    fun `expired protected buckets can be evicted once their block window elapses`() {
+        val (first, second) = services(
+            KiraSecurityProperties.Throttle(
+                maxEntries = 3,
+                loginFailureThreshold = 1,
+                loginIpFailureThreshold = 1,
+                loginInitialBlock = Duration.ofMillis(300),
+                loginMaxBlock = Duration.ofMillis(600),
+                loginFailureWindow = Duration.ofSeconds(5),
+                registrationMaxPerWindow = 1,
+                registrationWindow = Duration.ofMillis(300),
+            ),
+        )
+        first.beginLoginAttempt(EMAIL, IP).complete(false)
+        first.checkRegistrationAllowed("198.51.100.1")
+        assertEquals(3L, zCard(PROTECTED_INDEX))
+        assertEquals(0L, zCard(EVICTABLE_INDEX))
+        val blockedUntil = field(identityKey(), "blockedUntil")!!.toLong()
+        awaitCompletionTime(blockedUntil + 50)
+        // All 3 buckets are in protected ZSET, but their blocks/windows elapsed so fallback eviction succeeds.
+        second.beginLoginAttempt("after-block@example.com", "192.0.2.50").complete(true)
+        assertEquals(3L, totalIndexed())
     }
 
     private fun wave(path: AuthWavePath) {
@@ -245,6 +312,10 @@ class RedisCoordinationIT {
     }
 
     private fun exists(key: String): Boolean = requireNotNull(template.hasKey(key))
+
+    private fun zCard(key: String): Long = template.opsForZSet().zCard(key) ?: 0L
+
+    private fun totalIndexed(): Long = zCard(EVICTABLE_INDEX) + zCard(PROTECTED_INDEX)
 
     private fun ttl(key: String): Long = requireNotNull(template.getExpire(key, TimeUnit.MILLISECONDS))
 
@@ -285,6 +356,48 @@ class RedisCoordinationIT {
             RedisCompletionAdmission(template, concurrencyProperties).acquire(UUID.randomUUID())
         }
         held.close()
+    }
+
+    @Test
+    fun `completion release succeeds even when active hash length exceeds reduced capacity`() {
+        val wideProps = KiraCompletionProperties(
+            coordinationBackend = "redis",
+            instanceCount = 2,
+            perUserPerMinute = 0,
+            globalPerMinute = 0,
+            perUserDailyQuota = 0,
+            globalConcurrency = 2,
+        )
+        val narrowProps = wideProps.copy(globalConcurrency = 1)
+        val wide = RedisCompletionAdmission(template, wideProps)
+        val narrow = RedisCompletionAdmission(template, narrowProps)
+
+        val first = wide.acquire(UUID.randomUUID())
+        val second = wide.acquire(UUID.randomUUID())
+        assertEquals(CompletionActivation.ACTIVATED, first.activate())
+        assertEquals(2, completionState().size)
+
+        // Release both tokens using narrow capacity (1 < HLEN 2): must succeed cleanly, never return -1.
+        val tokens = completionState().keys.toList()
+        val script = DefaultRedisScript<Long>().apply {
+            setLocation(ClassPathResource("redis/completion-admission.lua"))
+            resultType = Long::class.java
+        }
+        val firstRelease = template.execute(script, listOf(COMPLETION_KEY), "release", tokens[0], "1")
+        assertEquals(1L, firstRelease)
+        assertEquals(1, completionState().size)
+
+        val secondRelease = template.execute(script, listOf(COMPLETION_KEY), "release", tokens[1], "1")
+        assertEquals(1L, secondRelease)
+        assertFalse(exists(COMPLETION_KEY))
+
+        // Narrow admission can now cleanly acquire again.
+        narrow.acquire(UUID.randomUUID()).use {
+            assertEquals(1, completionState().size)
+        }
+        assertFalse(exists(COMPLETION_KEY))
+        first.close()
+        second.close()
     }
 
     @ParameterizedTest(name = "unconfirmed pending release [{index}] applyBeforeFailure={0}")
@@ -493,8 +606,9 @@ class RedisCoordinationIT {
             "local t = redis.call('TIME'); return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)",
             Long::class.java,
         )
-        private const val PREFIX = "kira:auth-throttle:v2"
-        private const val INDEX = "$PREFIX:index"
+        private const val PREFIX = "kira:auth-throttle:v3"
+        private const val EVICTABLE_INDEX = "$PREFIX:evictable"
+        private const val PROTECTED_INDEX = "$PREFIX:protected"
         private const val EMAIL = "reader@example.com"
         private const val IP = "192.0.2.1"
         private val redis = GenericContainer(DockerImageName.parse("redis:7.4.7-alpine")).withExposedPorts(6379).also { it.start() }

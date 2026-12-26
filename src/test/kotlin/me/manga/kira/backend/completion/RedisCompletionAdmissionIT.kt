@@ -451,14 +451,21 @@ class RedisCompletionAdmissionIT {
                 "mixed-expiring-pin" -> template.opsForHash<String, String>().put(KEY, UUID.randomUUID().toString(), PINNED)
             }
             val before = snapshot()
+            val beforeReservations = if (fault == "capacity") reservations() else emptyMap()
             assertUnavailable(assertThrows<ServiceUnavailableException> { admission.acquire(USER) })
             assertEquals(before, snapshot(), fault)
             assertEquals(CompletionActivation.UNAVAILABLE, permit.activate(), fault)
             assertEquals(before, snapshot(), fault)
             // Backend15 outcome-first containment: invalid cleanup is unconfirmed, not a replacement 429.
+            // Capacity overshoot (HLEN > capacity, <= MAX_LEASES) is allowed to drain the caller's own lease.
             permit.close()
             permit.close()
-            assertEquals(before, snapshot(), fault)
+            if (fault == "capacity") {
+                assertEquals(before - KEY, snapshot() - KEY, fault)
+                assertEquals(beforeReservations.keys - token, reservations().keys, fault)
+            } else {
+                assertEquals(before, snapshot(), fault)
+            }
         }
     }
 

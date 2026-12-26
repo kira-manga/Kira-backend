@@ -87,5 +87,6 @@ class AuditService(private val audit: AuditRepository, private val currentUser: 
         const val ENTITY_TUTORIAL = "tutorial"
         const val ENTITY_TUTORIAL_CATEGORY = "tutorial_category"
         const val ENTITY_TUTORIAL_MEDIA = "tutorial_media"
+        const val ENTITY_COMPLAINT = "complaint"
     }
 }

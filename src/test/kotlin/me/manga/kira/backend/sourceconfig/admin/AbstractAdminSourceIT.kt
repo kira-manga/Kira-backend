@@ -118,10 +118,11 @@ abstract class AbstractAdminSourceIT : AbstractIntegrationTest() {
 
     protected fun toJson(document: SourceConfigDocument): String = modelJson.encodeToString(SourceConfigDocument.serializer(), document)
 
-    protected fun bootstrapRequest(rawBody: ByteArray = approvedBootstrapPayload()): ResultActionsDsl =
+    protected fun bootstrapRequest(rawBody: ByteArray = approvedBootstrapPayload(), proof: String? = issueStepUp()): ResultActionsDsl =
         mockMvc.post("/api/v1/admin/source-catalog-v2/cutover/import-bundled") {
             header("Authorization", "Bearer $adminToken")
             header("X-Kira-Bootstrap-Confirmation", GenericV2CutoverService.CONFIRMATION)
+            if (proof != null) header(AdminStepUpService.HEADER, proof)
             contentType = MediaType.APPLICATION_JSON
             content = rawBody
         }
@@ -176,10 +177,10 @@ abstract class AbstractAdminSourceIT : AbstractIntegrationTest() {
     protected fun rollback(api: String, toRevision: Int, proof: String? = issueStepUp()): ResultActionsDsl =
         adminPostJson("/api/v1/admin/sources/$api/rollback", """{"toRevision":$toRevision}""", proof)
 
-    protected fun issueStepUp(): String {
+    protected fun issueStepUp(token: String = adminToken): String {
         val response =
             mockMvc.post("/api/v1/admin/step-up") {
-                header("Authorization", "Bearer $adminToken")
+                header("Authorization", "Bearer $token")
                 contentType = MediaType.APPLICATION_JSON
                 content = objectMapper.writeValueAsString(mapOf("password" to ADMIN_PASSWORD))
             }.andReturn().response

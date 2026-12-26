@@ -292,6 +292,43 @@ jobs:
           SCRATCH: ${{ steps.scratch.outputs.path }}
           BUILDX_IMAGE_ID: ${{ steps.image.outputs.imageid }}
         run: python3 -B scripts/ci/image_release.py produce
+      - name: Scan built container image for Critical/High CVEs (Grype)
+        id: grype_scan
+        env:
+          SCRATCH: ${{ steps.scratch.outputs.path }}
+          BUILDX_IMAGE_ID: ${{ steps.image.outputs.imageid }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          grype_version=0.118.0
+          grype_sha256=1d444c5e7360471815f7158f71935fcecc68a3c417d85c7344f770854300bba2
+          work="$(mktemp -d "${RUNNER_TEMP:?}/kira-grype.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          archive="$work/grype.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --connect-timeout 10 --max-time 120 \
+            "https://github.com/anchore/grype/releases/download/v${grype_version}/grype_${grype_version}_linux_amd64.tar.gz" \
+            --output "$archive"
+          printf '%s  %s\n' "$grype_sha256" "$archive" | sha256sum --check --strict
+          tar --extract --gzip --file "$archive" --directory "$work" grype
+          chmod 700 "$work/grype"
+          GRYPE_DB_CACHE_DIR="$work/db" "$work/grype" \
+            --config "$GITHUB_WORKSPACE/scripts/ci/grype.yaml" \
+            --fail-on high \
+            --scope squashed \
+            --output json \
+            --file "$SCRATCH/grype.json" \
+            "docker:${BUILDX_IMAGE_ID}"
+      - name: Upload failed container CVE scan report for investigation
+        if: failure() && steps.grype_scan.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: backend-grype-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.scratch.outputs.path }}/grype.json
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Validate deployment manifests and rendered media policy
         shell: bash
         run: |

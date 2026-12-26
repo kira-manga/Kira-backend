@@ -2,6 +2,7 @@ package me.manga.kira.backend.sourceconfig.admin
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
+import me.manga.kira.backend.security.AdminStepUpService
 import me.manga.kira.backend.sourceconfig.SourceConfigFixtures
 import me.manga.kira.backend.sourceconfig.application.GenericV2CutoverService
 import me.manga.kira.backend.sourceconfig.application.SharedSourceDeclarationValidator
@@ -43,9 +44,22 @@ class BootstrapEndpointIT : AbstractAdminSourceIT() {
 
         mockMvc.postBootstrap(raw, token = null).andExpect { status { isUnauthorized() } }
         mockMvc.postBootstrap(raw, userToken).andExpect { status { isForbidden() } }
-        mockMvc.postBootstrap(raw, adminToken, confirmations = emptyList()).andExpect {
+        mockMvc.postBootstrap(raw, adminToken, confirmations = emptyList(), stepUpProofs = listOf(issueStepUp())).andExpect {
             status { isConflict() }
             jsonPath("$.errors[0].code") { value(BOOTSTRAP_REJECTED) }
+        }
+        mockMvc.postBootstrap(raw, adminToken, stepUpProofs = emptyList()).andExpect {
+            status { isUnauthorized() }
+            jsonPath("$.errors[0].code") { value("ADMIN_STEP_UP_REQUIRED") }
+        }
+        mockMvc.postBootstrap(raw, adminToken, stepUpProofs = listOf("invalid-step-up-proof")).andExpect {
+            status { isUnauthorized() }
+            jsonPath("$.errors[0].code") { value("ADMIN_STEP_UP_REQUIRED") }
+        }
+        val validProof = issueStepUp()
+        mockMvc.postBootstrap(raw, adminToken, stepUpProofs = listOf(validProof, validProof)).andExpect {
+            status { isUnauthorized() }
+            jsonPath("$.errors[0].code") { value("ADMIN_STEP_UP_REQUIRED") }
         }
 
         assertEquals(InitialSourceCatalogPhase.PENDING, documents.initialSourceCatalogState().phase)
@@ -62,8 +76,12 @@ class BootstrapEndpointIT : AbstractAdminSourceIT() {
         val raw = paddedPayload(300 * 1024)
         assertTrue(raw.any { it < 0 }, "the approved payload exercises non-ASCII UTF-8 bytes")
         val receipt = responseReceipt(
-            mockMvc.postBootstrap(raw, adminToken, mediaType = MediaType.parseMediaType("application/json; charset=ISO-8859-1"))
-                .andExpect { status { isOk() } },
+            mockMvc.postBootstrap(
+                raw,
+                adminToken,
+                stepUpProofs = listOf(issueStepUp()),
+                mediaType = MediaType.parseMediaType("application/json; charset=ISO-8859-1"),
+            ).andExpect { status { isOk() } },
         )
         assertAtomicReceipt(receipt, raw)
 
@@ -248,10 +266,12 @@ internal fun MockMvc.postBootstrap(
     raw: ByteArray,
     token: String?,
     confirmations: List<String> = listOf(GenericV2CutoverService.CONFIRMATION),
+    stepUpProofs: List<String> = emptyList(),
     mediaType: MediaType = MediaType.APPLICATION_JSON,
 ): ResultActionsDsl = post(BOOTSTRAP_PATH) {
     if (token != null) header("Authorization", "Bearer $token")
     confirmations.forEach { header("X-Kira-Bootstrap-Confirmation", it) }
+    stepUpProofs.forEach { header(AdminStepUpService.HEADER, it) }
     contentType = mediaType
     content = raw
 }

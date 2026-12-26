@@ -43,8 +43,10 @@ class GenericV2CutoverController(
         if (confirmation != listOf(GenericV2CutoverService.CONFIRMATION)) {
             throw GenericV2CutoverRejected("exact confirmation is required")
         }
+        val body = httpRequest.readBootstrapBody()
+        stepUp.requireSourceMutation(admin.id, httpRequest.getHeaders(AdminStepUpService.HEADER).toList().singleOrNull())
         return InitialSourceCatalogReceiptResponse.of(
-            cutover.importBundled(httpRequest.readBootstrapBody(), confirmation.single(), admin.id),
+            cutover.importBundled(body, confirmation.single(), admin.id),
         )
     }
 

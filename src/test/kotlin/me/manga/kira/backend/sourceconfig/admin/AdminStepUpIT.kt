@@ -5,7 +5,10 @@ import me.manga.kira.backend.security.AdminStepUpService
 import me.manga.kira.backend.sourceconfig.SourceConfigFixtures
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.http.MediaType
@@ -96,6 +99,7 @@ class AdminStepUpIT : AbstractAdminSourceIT() {
                 { proof -> remove(api, api, proof) },
                 { proof -> rollback(api, 1, proof) },
                 { proof -> importBundled("""{"schemaVersion":1,"sources":[]}""", proof) },
+                { proof -> bootstrapRequest(approvedBootstrapPayload(), proof) },
                 postRepublish,
             )
         endpoints.forEach { call ->
@@ -113,6 +117,54 @@ class AdminStepUpIT : AbstractAdminSourceIT() {
         postRepublish(proof).andExpect {
             status { isUnauthorized() }
             jsonPath("$.errors[0].code") { value("ADMIN_STEP_UP_REQUIRED") }
+        }
+    }
+
+    @Test
+    fun `scoped step-up enforces scope isolation and emits grant id header only for complaint moderation`() {
+        val sourceResponse = mockMvc.post("/api/v1/admin/step-up") {
+            header("Authorization", "Bearer $adminToken")
+            contentType = MediaType.APPLICATION_JSON
+            content = objectMapper.writeValueAsString(mapOf("password" to ADMIN_PASSWORD))
+        }.andExpect {
+            status { isOk() }
+            jsonPath("$.scope") { value(AdminStepUpService.SOURCE_ADMIN_MUTATION_SCOPE) }
+        }.andReturn().response
+        assertNull(sourceResponse.getHeader(AdminStepUpService.GRANT_ID_HEADER))
+        val sourceToken = objectMapper.readTree(sourceResponse.contentAsString).get("token").asText()
+
+        val complaintResponse = mockMvc.post("/api/v1/admin/step-up") {
+            header("Authorization", "Bearer $adminToken")
+            contentType = MediaType.APPLICATION_JSON
+            content = objectMapper.writeValueAsString(
+                mapOf("password" to ADMIN_PASSWORD, "scope" to AdminStepUpService.COMPLAINT_MODERATION_MUTATION_SCOPE),
+            )
+        }.andExpect {
+            status { isOk() }
+            jsonPath("$.scope") { value(AdminStepUpService.COMPLAINT_MODERATION_MUTATION_SCOPE) }
+        }.andReturn().response
+        val grantIdHeader = complaintResponse.getHeader(AdminStepUpService.GRANT_ID_HEADER)
+        assertNotNull(grantIdHeader)
+        assertTrue(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").matches(grantIdHeader!!))
+        val complaintToken = objectMapper.readTree(complaintResponse.contentAsString).get("token").asText()
+
+        // Cross-scope tokens must be rejected without consuming the grant.
+        assertThrows(UnauthorizedException::class.java) { stepUp.requireSourceMutation(admin.id, complaintToken) }
+        assertNull(stepUp.consumeComplaintModerationMutation(admin.id, sourceToken))
+
+        // Each token still succeeds once on its matching scope.
+        stepUp.requireSourceMutation(admin.id, sourceToken)
+        assertEquals(grantIdHeader, stepUp.consumeComplaintModerationMutation(admin.id, complaintToken).toString())
+        assertNull(stepUp.consumeComplaintModerationMutation(admin.id, complaintToken))
+
+        // Unknown scope is rejected cleanly.
+        mockMvc.post("/api/v1/admin/step-up") {
+            header("Authorization", "Bearer $adminToken")
+            contentType = MediaType.APPLICATION_JSON
+            content = objectMapper.writeValueAsString(mapOf("password" to ADMIN_PASSWORD, "scope" to "unknown-scope"))
+        }.andExpect {
+            status { isBadRequest() }
+            jsonPath("$.errors[0].code") { value("INVALID_STEP_UP_SCOPE") }
         }
     }
 }

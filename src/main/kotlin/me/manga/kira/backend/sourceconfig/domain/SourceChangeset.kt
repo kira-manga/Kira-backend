@@ -31,7 +31,7 @@ interface SourceChangesetRepository {
 
     fun findById(id: UUID): SourceChangeset?
 
-    fun findAll(): List<SourceChangeset>
+    fun findAll(limit: Int = DEFAULT_LIMIT, offset: Int = 0): List<SourceChangeset>
 
     fun update(id: UUID, expectedVersion: Long, name: String, description: String?, operationsJson: String, actorId: UUID, at: Instant): SourceChangeset?
 
@@ -40,4 +40,9 @@ interface SourceChangesetRepository {
     fun markApplied(id: UUID, expectedVersion: Long, documentRevision: Long, actorId: UUID, at: Instant): SourceChangeset?
 
     fun discard(id: UUID, expectedVersion: Long, actorId: UUID, at: Instant): SourceChangeset?
+
+    companion object {
+        const val DEFAULT_LIMIT = 100
+        const val MAX_LIMIT = 200
+    }
 }

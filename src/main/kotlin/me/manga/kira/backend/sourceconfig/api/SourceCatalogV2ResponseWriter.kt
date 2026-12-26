@@ -11,9 +11,9 @@ import java.nio.charset.StandardCharsets
 /** Writes exact stored v2 bytes with strong ETags and weak If-None-Match comparison. */
 @Component
 class SourceCatalogV2ResponseWriter {
-    fun writeManifest(catalog: PublishedSourceCatalog, ifNoneMatch: String?, response: HttpServletResponse) {
+    fun writeManifest(catalog: PublishedSourceCatalog, ifNoneMatch: String?, response: HttpServletResponse, cacheable: Boolean = true) {
         response.setHeader(HttpHeaders.ETAG, quote(catalog.checksum))
-        response.setHeader(HttpHeaders.CACHE_CONTROL, MANIFEST_CACHE_CONTROL)
+        response.setHeader(HttpHeaders.CACHE_CONTROL, if (cacheable) MANIFEST_CACHE_CONTROL else ADMIN_MANIFEST_CACHE_CONTROL)
         response.setHeader(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
         response.setHeader(DocumentResponseWriter.HEADER_CONFIG_REVISION, catalog.catalogRevision.toString())
         response.setHeader(DocumentResponseWriter.HEADER_CONFIG_CHECKSUM, catalog.checksum)
@@ -55,6 +55,7 @@ class SourceCatalogV2ResponseWriter {
 
     companion object {
         const val MANIFEST_CACHE_CONTROL = "public, max-age=300, no-transform"
+        const val ADMIN_MANIFEST_CACHE_CONTROL = "no-store, no-transform"
         const val SOURCE_CACHE_CONTROL = "public, max-age=31536000, immutable, no-transform"
         const val HEADER_SOURCE_API = "X-Source-Api"
         const val HEADER_SOURCE_REVISION = "X-Source-Revision"

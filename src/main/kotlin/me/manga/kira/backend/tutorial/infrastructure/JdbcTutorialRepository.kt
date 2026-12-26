@@ -320,7 +320,7 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
         return jdbc.query("SELECT * FROM tutorial_media WHERE id IN ($placeholders)", MEDIA_MAPPER, *ids.toTypedArray())
     }
 
-    override fun listMedia(): List<StoredMedia> = jdbc.query("SELECT * FROM tutorial_media ORDER BY created_at DESC, id", MEDIA_MAPPER)
+    override fun listMedia(): List<StoredMedia> = listMedia(DEFAULT_MEDIA_LIMIT, 0)
 
     override fun findMediaByChecksum(checksum: String): StoredMedia? = jdbc.query(
         "SELECT * FROM tutorial_media WHERE sha256 = ? ORDER BY created_at DESC, id LIMIT 1",
@@ -328,9 +328,12 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
         checksum,
     ).firstOrNull()
 
-    override fun listMedia(limit: Int): List<StoredMedia> {
+    override fun listMedia(limit: Int): List<StoredMedia> = listMedia(limit, 0)
+
+    override fun listMedia(limit: Int, offset: Int): List<StoredMedia> {
         require(limit in 1..100_001)
-        return jdbc.query("SELECT * FROM tutorial_media ORDER BY created_at DESC, id LIMIT ?", MEDIA_MAPPER, limit)
+        require(offset >= 0)
+        return jdbc.query("SELECT * FROM tutorial_media ORDER BY created_at DESC, id LIMIT ? OFFSET ?", MEDIA_MAPPER, limit, offset)
     }
 
     override fun mediaReferenceCount(id: UUID): Int = jdbc.queryForObject(
@@ -392,6 +395,7 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
     companion object {
         // PostgreSQL's two-int advisory namespace: ASCII KIRA / TMED. Every cooperating media
         // writer takes this transaction-scoped key BEFORE tutorial/category row or table locks.
+        private const val DEFAULT_MEDIA_LIMIT = 100
         private const val MEDIA_LOCK_NAMESPACE = 0x4b495241
         private const val MEDIA_LOCK_KEY = 0x544d4544
         private val CATEGORY_MAPPER = RowMapper { rs: ResultSet, _: Int ->
