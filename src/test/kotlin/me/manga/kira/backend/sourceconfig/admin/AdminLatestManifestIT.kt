@@ -92,10 +92,10 @@ class AdminLatestManifestIT : AbstractAdminSourceIT() {
         val pinnedManifestChecksum = manifestChecksum(101L)
 
         startPinnedContext(
-            baselineDocChecksum = baselineDocChecksum,
-            baselineManifestChecksum = baselineManifestChecksum,
-            pinnedDocChecksum = pinnedDocChecksum,
-            pinnedManifestChecksum = pinnedManifestChecksum,
+            baseDoc = baselineDocChecksum,
+            baseManifest = baselineManifestChecksum,
+            pinDoc = pinnedDocChecksum,
+            pinManifest = pinnedManifestChecksum,
         ).use { context ->
             assertTrue(context.getBean(KiraClientCatalogProperties::class.java).enabled)
             val servletContext = assertInstanceOf(ServletWebServerApplicationContext::class.java, context)
