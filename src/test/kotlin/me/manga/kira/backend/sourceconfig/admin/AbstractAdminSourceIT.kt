@@ -177,10 +177,10 @@ abstract class AbstractAdminSourceIT : AbstractIntegrationTest() {
     protected fun rollback(api: String, toRevision: Int, proof: String? = issueStepUp()): ResultActionsDsl =
         adminPostJson("/api/v1/admin/sources/$api/rollback", """{"toRevision":$toRevision}""", proof)
 
-    protected fun issueStepUp(): String {
+    protected fun issueStepUp(token: String = adminToken): String {
         val response =
             mockMvc.post("/api/v1/admin/step-up") {
-                header("Authorization", "Bearer $adminToken")
+                header("Authorization", "Bearer $token")
                 contentType = MediaType.APPLICATION_JSON
                 content = objectMapper.writeValueAsString(mapOf("password" to ADMIN_PASSWORD))
             }.andReturn().response

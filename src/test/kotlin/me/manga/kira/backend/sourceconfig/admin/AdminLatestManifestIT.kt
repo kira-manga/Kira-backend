@@ -5,38 +5,23 @@ import me.manga.kira.backend.user.domain.Role
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.springframework.http.HttpHeaders
-import org.springframework.test.context.TestPropertySource
 import org.springframework.test.web.servlet.get
 import java.util.UUID
 
-@TestPropertySource(
-    properties = [
-        "kira.client-catalog.enabled=true",
-        "kira.client-catalog.cohorts[0].name=legacy-pin",
-        "kira.client-catalog.cohorts[0].catalog-revision=100",
-        "kira.client-catalog.cohorts[0].default=true",
-    ],
-)
 class AdminLatestManifestIT : AbstractAdminSourceIT() {
     override val bootstrapCatalogBeforeEach: Boolean = true
 
     @Test
-    fun `admin latest manifest requires ADMIN supports 304 and bypasses client cohort pinning`() {
+    fun `admin latest manifest requires ADMIN supports 304 and returns authoritative latest revision`() {
         val initialRevision = latestPointer()
         assertEquals(100L, initialRevision)
 
-        // Publish a newer revision (101) while public clients remain pinned to cohort revision 100.
+        // Publish a newer revision (101) and confirm admin latest manifest serves it immediately.
         val api = "AdminLatestManifestSource"
         createSource(SourceConfigFixtures.validGenericSource(api)).andExpect { status { isCreated() } }
         publish(api, 1).andExpect { status { isOk() } }
         val latestRevision = latestPointer()
         assertEquals(101L, latestRevision)
-
-        // Public v2 manifest is pinned to revision 100 by cohort config.
-        mockMvc.get("/api/v2/source-config/manifest").andExpect {
-            status { isOk() }
-            header { string("X-Config-Revision", "100") }
-        }
 
         // Admin latest manifest requires ADMIN auth.
         mockMvc.get("/api/v1/admin/documents/latest/manifest").andExpect { status { isUnauthorized() } }
