@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM eclipse-temurin:21-jdk-alpine@sha256:1ff763083f2993d57d0bf374ab10bb3e2cb873af6c13a04458ebbd3e0337dc76 AS builder
+FROM eclipse-temurin:21-jdk-alpine@sha256:c07bb82e004a166b5d3d63b84ad70e2e822f228505e2e0c0b8dfdc2890d22f13 AS builder
 
 ARG KIRA_PACKAGES_USER
 WORKDIR /workspace
@@ -13,7 +13,7 @@ RUN --mount=type=cache,target=/root/.gradle \
     KIRA_PACKAGES_READ_TOKEN="$(cat /run/secrets/github_token)" \
     ./gradlew --no-daemon clean bootJar
 
-FROM eclipse-temurin:21-jre-alpine@sha256:3f08b13888f595cc49edabea7250ba69499ba25602b267da591720769400e08c AS runtime
+FROM eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70 AS runtime
 ARG VERSION=1.0.0
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
@@ -27,6 +27,7 @@ LABEL org.opencontainers.image.title="Kira backend" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 RUN apk upgrade --no-cache \
+    && apk del --no-cache gnupg gnupg-keyboxd sqlite-libs \
     && addgroup -S -g 10001 kira && adduser -S -D -H -u 10001 -G kira kira \
     && mkdir -p /var/lib/kira/tutorial-media \
     && chown -R kira:kira /var/lib/kira
