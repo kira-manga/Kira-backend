@@ -451,7 +451,7 @@ class RedisCompletionAdmissionIT {
                 "mixed-expiring-pin" -> template.opsForHash<String, String>().put(KEY, UUID.randomUUID().toString(), PINNED)
             }
             val before = snapshot()
-            val beforeReservations = reservations()
+            val beforeReservations = if (fault == "capacity") reservations() else emptyMap()
             assertUnavailable(assertThrows<ServiceUnavailableException> { admission.acquire(USER) })
             assertEquals(before, snapshot(), fault)
             assertEquals(CompletionActivation.UNAVAILABLE, permit.activate(), fault)
