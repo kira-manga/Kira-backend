@@ -21,6 +21,7 @@ class SourceStudioCapabilitiesIT : AbstractAdminSourceIT() {
             jsonPath("$.transforms[?(@ == 'trim')]") { exists() }
             jsonPath("$.dateStrategies[?(@ == 'iso')]") { exists() }
             jsonPath("$.paginationStrategies[0]") { value("page-number") }
+            jsonPath("$.endpointFormats[?(@ == 'dilar-ecies-v16')]") { exists() }
         }
     }
 }

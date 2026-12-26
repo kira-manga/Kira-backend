@@ -4,6 +4,7 @@ import me.manga.kira.backend.common.Sha256
 import me.manga.kira.backend.common.exception.BadRequestException
 import me.manga.kira.backend.common.exception.UnauthorizedException
 import me.manga.kira.backend.config.KiraAdminStudioProperties
+import me.manga.kira.backend.user.application.PasswordPolicy
 import me.manga.kira.backend.user.domain.Role
 import me.manga.kira.backend.user.domain.UserRepository
 import org.springframework.security.crypto.password.PasswordEncoder
@@ -40,10 +41,12 @@ class AdminStepUpService(
         val user = transactions.execute { users.findById(userId) }
         val identity = user?.email ?: userId.toString()
         return throttle.beginLoginAttempt(identity, clientIp).use { attempt ->
+            val withinByteLimit = rawPassword.toByteArray(Charsets.UTF_8).size <= PasswordPolicy.MAX_UTF8_BYTES
             val accepted =
                 user != null &&
                     user.enabled &&
                     user.role == Role.ADMIN &&
+                    withinByteLimit &&
                     passwords.matches(rawPassword, user.passwordHash)
             if (!accepted) {
                 attempt.complete(false)

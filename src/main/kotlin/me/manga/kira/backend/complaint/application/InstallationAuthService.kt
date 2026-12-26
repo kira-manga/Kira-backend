@@ -142,35 +142,32 @@ class InstallationAuthService(
 
     fun deleteAll(installationId: UUID, rawSecret: String, credentialVersion: Long, dataScopeId: UUID, clientIp: String) {
         validateSecret(rawSecret)
-        throttle.beginLoginAttempt("inst-del:$installationId", clientIp).use { attempt ->
-            val now = ComplaintTextRules.truncateMicros(clock.instant())
-            transactions.executeWithoutResult {
-                val existing = installations.findById(installationId, lock = true)
-                if (existing == null) {
-                    attempt.complete(false)
-                    throw ComplaintDomainException(HttpStatus.NOT_FOUND, "INSTALLATION_NOT_FOUND")
-                }
-                if (existing.dataScopeId != dataScopeId) {
-                    attempt.complete(false)
-                    throw ComplaintDomainException(HttpStatus.CONFLICT, "INSTALLATION_SCOPE_MISMATCH")
-                }
-                if (existing.status == InstallationStatus.DELETED) {
-                    attempt.complete(true)
-                    throw ComplaintDomainException(HttpStatus.GONE, "INSTALLATION_DELETED")
-                }
-                if (existing.status == InstallationStatus.RETIRED) {
-                    attempt.complete(true)
-                    throw ComplaintDomainException(HttpStatus.GONE, "INSTALLATION_RETIRED")
-                }
-                if (existing.credentialVersion != credentialVersion || !passwords.matches(rawSecret, existing.secretHash)) {
-                    attempt.complete(false)
-                    throw ComplaintDomainException(HttpStatus.UNAUTHORIZED, "INSTALLATION_CREDENTIAL_REJECTED")
-                }
-                attempt.complete(true)
-                complaints.deleteAllByOwner(installationId, dataScopeId)
-                idempotency.deleteAllForActor(ComplaintIdempotencyActorKind.INSTALLATION, installationId, dataScopeId)
-                installations.markDeleted(installationId, now)
+        val snapshot = throttle.beginLoginAttempt("inst-del:$installationId", clientIp).use { attempt ->
+            val candidate = verifyDeleteSnapshot(
+                existing = installations.findById(installationId),
+                dataScopeId = dataScopeId,
+                onFailure = { attempt.complete(false) },
+                onGone = { attempt.complete(true) },
+            )
+            if (candidate.credentialVersion != credentialVersion || !passwords.matches(rawSecret, candidate.secretHash)) {
+                attempt.complete(false)
+                throw ComplaintDomainException(HttpStatus.UNAUTHORIZED, "INSTALLATION_CREDENTIAL_REJECTED")
             }
+            attempt.complete(true)
+            candidate
+        }
+        val now = ComplaintTextRules.truncateMicros(clock.instant())
+        transactions.executeWithoutResult {
+            val existing = verifyDeleteSnapshot(
+                existing = installations.findById(installationId, lock = true),
+                dataScopeId = dataScopeId,
+            )
+            if (existing.credentialVersion != snapshot.credentialVersion || existing.secretHash != snapshot.secretHash) {
+                throw ComplaintDomainException(HttpStatus.UNAUTHORIZED, "INSTALLATION_CREDENTIAL_REJECTED")
+            }
+            complaints.deleteAllByOwner(installationId, dataScopeId)
+            idempotency.deleteAllForActor(ComplaintIdempotencyActorKind.INSTALLATION, installationId, dataScopeId)
+            installations.markDeleted(installationId, now)
         }
     }
 
@@ -195,6 +192,31 @@ class InstallationAuthService(
             unauthorized()
         }
         return AuthenticatedInstallation(record.installationId, record.dataScopeId, record.credentialVersion, record.platform)
+    }
+
+    private fun verifyDeleteSnapshot(
+        existing: ComplaintInstallation?,
+        dataScopeId: UUID,
+        onFailure: () -> Unit = {},
+        onGone: () -> Unit = {},
+    ): ComplaintInstallation {
+        if (existing == null) {
+            onFailure()
+            throw ComplaintDomainException(HttpStatus.NOT_FOUND, "INSTALLATION_NOT_FOUND")
+        }
+        if (existing.dataScopeId != dataScopeId) {
+            onFailure()
+            throw ComplaintDomainException(HttpStatus.CONFLICT, "INSTALLATION_SCOPE_MISMATCH")
+        }
+        if (existing.status == InstallationStatus.DELETED) {
+            onGone()
+            throw ComplaintDomainException(HttpStatus.GONE, "INSTALLATION_DELETED")
+        }
+        if (existing.status == InstallationStatus.RETIRED) {
+            onGone()
+            throw ComplaintDomainException(HttpStatus.GONE, "INSTALLATION_RETIRED")
+        }
+        return existing
     }
 
     private fun checkInstallationActive(existing: ComplaintInstallation, attempt: me.manga.kira.backend.security.AuthLoginAttempt) {
@@ -257,6 +279,6 @@ class InstallationAuthService(
         private const val CLAIM_DATA_SCOPE_ID = "data_scope_id"
         private const val CLAIM_CREDENTIAL_VERSION = "credential_version"
         private const val MIN_SECRET_CHARS = 32
-        private const val MAX_SECRET_CHARS = 256
+        private const val MAX_SECRET_CHARS = 72
     }
 }

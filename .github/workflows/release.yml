@@ -121,6 +121,7 @@ jobs:
           BUILDX_IMAGE_ID: ${{ steps.candidate_image.outputs.imageid }}
         run: scripts/smoke/container-smoke.sh "$BUILDX_IMAGE_ID"
       - name: Scan release candidate image for Critical/High CVEs (Grype)
+        id: grype_scan
         env:
           BUILDX_IMAGE_ID: ${{ steps.candidate_image.outputs.imageid }}
         shell: bash
@@ -140,13 +141,23 @@ jobs:
           printf '%s  %s\n' "$grype_sha256" "$archive" | sha256sum --check --strict
           tar --extract --gzip --file "$archive" --directory "$work" grype
           chmod 700 "$work/grype"
-          GRYPE_DB_CACHE_DIR="$work/db" "$work/grype" \
+          mkdir -p build/reports "$work/home" "$work/db"
+          env -i PATH="$PATH" HOME="$work/home" DOCKER_HOST="${DOCKER_HOST:-}" GRYPE_DB_CACHE_DIR="$work/db" \
+            "$work/grype" \
             --config "$GITHUB_WORKSPACE/scripts/ci/grype.yaml" \
             --fail-on high \
             --scope squashed \
             --output json \
             --file build/reports/grype.json \
             "docker:${BUILDX_IMAGE_ID}"
+      - name: Upload failed container CVE scan report for investigation
+        if: failure() && steps.grype_scan.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-validate-grype-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/reports/grype.json
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Upload validated release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -191,11 +202,6 @@ jobs:
           name: release-artifacts-${{ github.sha }}
           path: build
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       - id: metadata
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
@@ -203,11 +209,14 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=sha,format=long
-      - id: image
+      - name: Build exact release image locally before smoke, CVE scan, and push
+        id: build_image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
-          push: true
+          platforms: linux/amd64
+          push: false
+          load: true
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
           build-args: |
@@ -219,6 +228,80 @@ jobs:
             github_token=${{ secrets.KIRA_PACKAGES_READ_TOKEN }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Production-profile container smoke check on exact release image
+        env:
+          BUILDX_IMAGE_ID: ${{ steps.build_image.outputs.imageid }}
+        run: scripts/smoke/container-smoke.sh "$BUILDX_IMAGE_ID"
+      - name: Scan exact release image for Critical/High CVEs (Grype)
+        id: grype_scan
+        env:
+          BUILDX_IMAGE_ID: ${{ steps.build_image.outputs.imageid }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          grype_version=0.118.0
+          grype_sha256=1d444c5e7360471815f7158f71935fcecc68a3c417d85c7344f770854300bba2
+          work="$(mktemp -d "${RUNNER_TEMP:?}/kira-grype.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          archive="$work/grype.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --connect-timeout 10 --max-time 120 \
+            "https://github.com/anchore/grype/releases/download/v${grype_version}/grype_${grype_version}_linux_amd64.tar.gz" \
+            --output "$archive"
+          printf '%s  %s\n' "$grype_sha256" "$archive" | sha256sum --check --strict
+          tar --extract --gzip --file "$archive" --directory "$work" grype
+          chmod 700 "$work/grype"
+          mkdir -p build/reports "$work/home" "$work/db"
+          env -i PATH="$PATH" HOME="$work/home" DOCKER_HOST="${DOCKER_HOST:-}" GRYPE_DB_CACHE_DIR="$work/db" \
+            "$work/grype" \
+            --config "$GITHUB_WORKSPACE/scripts/ci/grype.yaml" \
+            --fail-on high \
+            --scope squashed \
+            --output json \
+            --file build/reports/grype.json \
+            "docker:${BUILDX_IMAGE_ID}"
+      - name: Upload failed publish container CVE scan report for investigation
+        if: failure() && steps.grype_scan.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-publish-grype-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/reports/grype.json
+          if-no-files-found: ignore
+          retention-days: 3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push exact validated release image
+        id: image
+        env:
+          BUILDX_IMAGE_ID: ${{ steps.build_image.outputs.imageid }}
+          METADATA_TAGS: ${{ steps.metadata.outputs.tags }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tags < <(printf '%s\n' "$METADATA_TAGS" | sed '/^[[:space:]]*$/d')
+          test "${#tags[@]}" -gt 0
+          for tag in "${tags[@]}"; do
+            actual_id="$(docker image inspect --format '{{.Id}}' "$tag")"
+            if [[ "$actual_id" != "$BUILDX_IMAGE_ID" ]]; then
+              echo "::error::Tag $tag resolved to $actual_id, expected validated $BUILDX_IMAGE_ID"
+              exit 1
+            fi
+            docker push "$tag"
+          done
+          digests="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${tags[0]}" \
+            | sed -n 's|^ghcr\.io/kira-manga/kira-backend@\(sha256:[0-9a-f]\{64\}\)$|\1|p' \
+            | sort -u)"
+          digest_count="$(printf '%s\n' "$digests" | sed '/^$/d' | wc -l)"
+          if [[ "$digest_count" -ne 1 ]]; then
+            echo "::error::Expected exactly one pushed ghcr.io digest, found $digest_count"
+            exit 1
+          fi
+          printf 'digest=%s\n' "$digests" >> "$GITHUB_OUTPUT"
       - name: Attest container image digest
         uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
         with:

@@ -442,7 +442,36 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("grype_version=0.118.0", ci_text)
         self.assertIn("--fail-on high", ci_text)
         self.assertIn("docker:${BUILDX_IMAGE_ID}", ci_text)
+        self.assertIn('env -i PATH="$PATH" HOME="$work/home" DOCKER_HOST="${DOCKER_HOST:-}" GRYPE_DB_CACHE_DIR="$work/db"', ci_text)
         self.assertTrue((ROOT / "scripts" / "ci" / "grype.yaml").is_file())
+
+    def test_release_workflow_eliminates_publish_toctou_and_scrubs_grype_env(self) -> None:
+        validate_text = "\n".join(self.jobs["validate"])
+        publish_text = "\n".join(self.jobs["publish"])
+        scrub_cmd = 'env -i PATH="$PATH" HOME="$work/home" DOCKER_HOST="${DOCKER_HOST:-}" GRYPE_DB_CACHE_DIR="$work/db"'
+
+        # Both validate and publish scrub the environment for Grype and upload failure reports.
+        self.assertIn(scrub_cmd, validate_text)
+        self.assertIn("path: build/reports/grype.json", validate_text)
+        self.assertIn("steps.grype_scan.outcome == 'failure'", validate_text)
+
+        self.assertIn(scrub_cmd, publish_text)
+        self.assertIn("path: build/reports/grype.json", publish_text)
+        self.assertIn("steps.grype_scan.outcome == 'failure'", publish_text)
+
+        # Publish must never push directly from build-push-action without scanning the exact built image.
+        self.assertNotIn("push: true", publish_text)
+        self.assertIn("push: false", publish_text)
+        self.assertIn("load: true", publish_text)
+        smoke_pos = publish_text.index('scripts/smoke/container-smoke.sh "$BUILDX_IMAGE_ID"')
+        grype_pos = publish_text.index('"docker:${BUILDX_IMAGE_ID}"')
+        login_pos = publish_text.index("docker/login-action@")
+        push_pos = publish_text.index('docker push "$tag"')
+        self.assertLess(smoke_pos, grype_pos)
+        self.assertLess(grype_pos, login_pos)
+        self.assertLess(login_pos, push_pos)
+        self.assertIn('actual_id="$(docker image inspect --format \'{{.Id}}\' "$tag")"', publish_text)
+        self.assertIn('if [[ "$actual_id" != "$BUILDX_IMAGE_ID" ]]; then', publish_text)
 
 
 if __name__ == "__main__":

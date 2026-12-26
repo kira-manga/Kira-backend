@@ -219,7 +219,7 @@ class JdbcComplaintRepository(private val jdbc: JdbcTemplate) : ComplaintReposit
         jdbc.query(
             """
             UPDATE complaints
-            SET type = ?, subject = ?, body = ?, version = version + 1, updated_at = ?
+            SET type = ?, subject = ?, body = ?, version = version + 1, updated_at = GREATEST(updated_at, ?)
             WHERE id = ? AND data_scope_id = ? AND version = ?
             RETURNING version
             """.trimIndent(),
@@ -237,7 +237,7 @@ class JdbcComplaintRepository(private val jdbc: JdbcTemplate) : ComplaintReposit
         """
         UPDATE complaints
         SET status = ?, closure_reason = NULL, closed_at = NULL, closure_provenance = NULL,
-            closure_actor_id = NULL, version = version + 1, updated_at = ?
+            closure_actor_id = NULL, version = version + 1, updated_at = GREATEST(updated_at, ?)
         WHERE id = ? AND data_scope_id = ? AND version = ?
         RETURNING version
         """.trimIndent(),
@@ -253,7 +253,7 @@ class JdbcComplaintRepository(private val jdbc: JdbcTemplate) : ComplaintReposit
         """
         UPDATE complaints
         SET status = 'CLOSED', closure_reason = ?, closed_at = ?, closure_provenance = 'ADMIN',
-            closure_actor_id = ?, version = version + 1, updated_at = ?
+            closure_actor_id = ?, version = version + 1, updated_at = GREATEST(updated_at, ?)
         WHERE id = ? AND data_scope_id = ? AND version = ?
         RETURNING version
         """.trimIndent(),

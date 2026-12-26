@@ -314,7 +314,9 @@ jobs:
           printf '%s  %s\n' "$grype_sha256" "$archive" | sha256sum --check --strict
           tar --extract --gzip --file "$archive" --directory "$work" grype
           chmod 700 "$work/grype"
-          GRYPE_DB_CACHE_DIR="$work/db" "$work/grype" \
+          mkdir -p "$work/home" "$work/db"
+          env -i PATH="$PATH" HOME="$work/home" DOCKER_HOST="${DOCKER_HOST:-}" GRYPE_DB_CACHE_DIR="$work/db" \
+            "$work/grype" \
             --config "$GITHUB_WORKSPACE/scripts/ci/grype.yaml" \
             --fail-on high \
             --scope squashed \

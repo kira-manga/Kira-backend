@@ -39,7 +39,8 @@ class ComplaintIdempotencyExecutor(
 ) {
     fun execute(context: IdempotencyContext, action: () -> ComplaintMutationResult): ComplaintMutationResult {
         val targetJson = objectMapper.writeValueAsString(context.targetIds)
-        val existing = idempotency.find(context.actorKind, context.actorId, context.dataScopeId, context.key)
+        val lookupAt = ComplaintTextRules.truncateMicros(clock.instant())
+        val existing = idempotency.find(context.actorKind, context.actorId, context.dataScopeId, context.key, lookupAt)
         if (existing != null) {
             if (existing.operation != context.operation || existing.fingerprint != context.fingerprint || existing.targetIdsJson != targetJson) {
                 throw ComplaintDomainException(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_REUSED")
@@ -75,7 +76,7 @@ class ComplaintIdempotencyExecutor(
             createdAt = now,
             expiresAt = now.plus(properties.idempotencyTtl),
         )
-        if (!idempotency.insert(record)) {
+        if (!idempotency.insert(record, now)) {
             throw ComplaintDomainException(HttpStatus.CONFLICT, "IDEMPOTENCY_IN_PROGRESS", retryAfterSeconds = 1L)
         }
         return result

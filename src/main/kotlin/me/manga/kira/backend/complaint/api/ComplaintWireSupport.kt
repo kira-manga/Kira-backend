@@ -13,7 +13,6 @@ import me.manga.kira.backend.complaint.domain.ComplaintKind
 import me.manga.kira.backend.complaint.domain.ComplaintRecord
 import me.manga.kira.backend.complaint.domain.ComplaintStatsSnapshot
 import me.manga.kira.backend.complaint.domain.ComplaintTextRules
-import me.manga.kira.backend.security.AdminStepUpService
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
@@ -243,36 +242,35 @@ class ComplaintWireSupport(baseMapper: ObjectMapper) {
         node: JsonNode,
         etag: String? = null,
         location: String? = null,
-        consumedGrantId: UUID? = null,
+        includeContractHeader: Boolean = true,
     ): ResponseEntity<ByteArray> = rawJsonResponse(
         status = status.value(),
         json = strictMapper.writeValueAsString(node),
         etag = etag,
         location = location,
-        consumedGrantId = consumedGrantId,
+        includeContractHeader = includeContractHeader,
     )
 
-    fun mutationResponse(result: ComplaintMutationResult, consumedGrantId: UUID? = null): ResponseEntity<ByteArray> {
+    fun mutationResponse(result: ComplaintMutationResult, includeContractHeader: Boolean = true): ResponseEntity<ByteArray> {
         if (result.status == HttpStatus.NO_CONTENT.value()) {
-            return noContentResponse(consumedGrantId)
+            return noContentResponse(includeContractHeader)
         }
         return rawJsonResponse(
             status = result.status,
             json = requireNotNull(result.bodyJson),
             etag = result.etag,
             location = result.location,
-            consumedGrantId = consumedGrantId,
+            includeContractHeader = includeContractHeader,
         )
     }
 
-    fun noContentResponse(consumedGrantId: UUID? = null): ResponseEntity<ByteArray> {
-        val headers = baseHeaders(consumedGrantId)
+    fun noContentResponse(includeContractHeader: Boolean = true): ResponseEntity<ByteArray> {
+        val headers = baseHeaders(includeContractHeader)
         return ResponseEntity.status(HttpStatus.NO_CONTENT).headers(headers).build()
     }
 
-    fun problemResponse(ex: ComplaintDomainException, consumedGrantId: UUID? = null): ResponseEntity<ByteArray> {
-        val includeConsumed = consumedGrantId != null && (ex.code in CONSUMED_RECEIPT_CODES || ex.status.is5xxServerError)
-        val headers = baseHeaders(if (includeConsumed) consumedGrantId else null)
+    fun problemResponse(ex: ComplaintDomainException, includeContractHeader: Boolean = true): ResponseEntity<ByteArray> {
+        val headers = baseHeaders(includeContractHeader)
         headers.contentType = PROBLEM_UTF8
         if (ex.status == HttpStatus.UNAUTHORIZED) {
             headers.set(HttpHeaders.WWW_AUTHENTICATE, BEARER_CHALLENGE)
@@ -300,8 +298,8 @@ class ComplaintWireSupport(baseMapper: ObjectMapper) {
 
     fun readTree(json: String): JsonNode = strictMapper.readTree(json)
 
-    private fun rawJsonResponse(status: Int, json: String, etag: String?, location: String?, consumedGrantId: UUID?): ResponseEntity<ByteArray> {
-        val headers = baseHeaders(consumedGrantId)
+    private fun rawJsonResponse(status: Int, json: String, etag: String?, location: String?, includeContractHeader: Boolean): ResponseEntity<ByteArray> {
+        val headers = baseHeaders(includeContractHeader)
         headers.contentType = JSON_UTF8
         etag?.let { headers.set(HttpHeaders.ETAG, it) }
         location?.let { headers.set(HttpHeaders.LOCATION, it) }
@@ -310,14 +308,12 @@ class ComplaintWireSupport(baseMapper: ObjectMapper) {
             .body(json.toByteArray(StandardCharsets.UTF_8))
     }
 
-    private fun baseHeaders(consumedGrantId: UUID?): HttpHeaders = HttpHeaders().apply {
-        set(CONTRACT_HEADER, CONTRACT_VERSION)
+    private fun baseHeaders(includeContractHeader: Boolean): HttpHeaders = HttpHeaders().apply {
+        if (includeContractHeader) {
+            set(CONTRACT_HEADER, CONTRACT_VERSION)
+        }
         set(HttpHeaders.CACHE_CONTROL, NO_STORE_CACHE_CONTROL)
         set("X-Content-Type-Options", "nosniff")
-        if (consumedGrantId != null) {
-            set(AdminStepUpService.CONSUMED_HEADER, "true")
-            set(AdminStepUpService.CONSUMED_GRANT_ID_HEADER, consumedGrantId.toString())
-        }
     }
 
     private fun ObjectNode.putNullable(field: String, value: String?) {
@@ -335,12 +331,5 @@ class ComplaintWireSupport(baseMapper: ObjectMapper) {
         const val NO_STORE_CACHE_CONTROL = "no-store, no-transform"
         val JSON_UTF8: MediaType = MediaType.parseMediaType("application/json;charset=UTF-8")
         val PROBLEM_UTF8: MediaType = MediaType.parseMediaType("application/problem+json;charset=UTF-8")
-        private val CONSUMED_RECEIPT_CODES = setOf(
-            "COMPLAINT_NOT_FOUND",
-            "COMPLAINT_INVALID_TRANSITION",
-            "COMPLAINT_NO_CHANGE",
-            "COMPLAINT_DELETION_PENDING",
-            "PRECONDITION_FAILED",
-        )
     }
 }

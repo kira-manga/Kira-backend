@@ -167,4 +167,18 @@ class AdminStepUpIT : AbstractAdminSourceIT() {
             jsonPath("$.errors[0].code") { value("INVALID_STEP_UP_SCOPE") }
         }
     }
+
+    @Test
+    fun `over-72-byte passwords return 401 INVALID_STEP_UP_CREDENTIALS without 500`() {
+        listOf("a".repeat(80), "é".repeat(40)).forEach { longPassword ->
+            mockMvc.post("/api/v1/admin/step-up") {
+                header("Authorization", "Bearer $adminToken")
+                contentType = MediaType.APPLICATION_JSON
+                content = objectMapper.writeValueAsString(mapOf("password" to longPassword))
+            }.andExpect {
+                status { isUnauthorized() }
+                jsonPath("$.errors[0].code") { value("INVALID_STEP_UP_CREDENTIALS") }
+            }
+        }
+    }
 }

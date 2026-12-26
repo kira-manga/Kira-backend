@@ -153,11 +153,15 @@ interface ComplaintRepository {
 }
 
 interface ComplaintIdempotencyRepository {
-    fun find(actorKind: ComplaintIdempotencyActorKind, actorId: UUID, dataScopeId: UUID, key: UUID): ComplaintIdempotencyRecord?
+    fun find(actorKind: ComplaintIdempotencyActorKind, actorId: UUID, dataScopeId: UUID, key: UUID, now: Instant): ComplaintIdempotencyRecord?
 
-    fun insert(record: ComplaintIdempotencyRecord): Boolean
+    fun insert(record: ComplaintIdempotencyRecord, now: Instant = record.createdAt): Boolean
 
     fun deleteAllForActor(actorKind: ComplaintIdempotencyActorKind, actorId: UUID, dataScopeId: UUID): Int
 
-    fun deleteExpired(now: Instant): Int
+    fun deleteExpired(now: Instant, batchSize: Int = DEFAULT_EXPIRED_BATCH_SIZE): Int
+
+    companion object {
+        const val DEFAULT_EXPIRED_BATCH_SIZE = 1_000
+    }
 }

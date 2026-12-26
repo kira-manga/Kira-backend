@@ -18,6 +18,12 @@ data class KiraComplaintProperties(
     val idempotencyTtl: Duration = Duration.ofHours(24),
     @field:NotNull
     val cursorTtl: Duration = Duration.ofMinutes(30),
+    @field:NotNull
+    val idempotencyCleanupInterval: Duration = Duration.ofHours(1),
+    @field:Positive
+    val idempotencyCleanupBatchSize: Int = 1_000,
+    @field:Positive
+    val idempotencyCleanupMaxBatches: Int = 20,
 ) {
     init {
         require(dataScopeId == LIVE_SCOPE_ID || UUID_V4.matches(dataScopeId)) {
@@ -28,6 +34,9 @@ data class KiraComplaintProperties(
         }
         require(!cursorTtl.isZero && !cursorTtl.isNegative) {
             "kira.complaints.cursor-ttl must be positive"
+        }
+        require(!idempotencyCleanupInterval.isZero && !idempotencyCleanupInterval.isNegative) {
+            "kira.complaints.idempotency-cleanup-interval must be positive"
         }
     }
 
