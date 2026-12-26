@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest
 import jakarta.validation.Valid
 import jakarta.validation.constraints.NotBlank
 import jakarta.validation.constraints.Size
+import me.manga.kira.backend.common.exception.BadRequestException
 import me.manga.kira.backend.security.AdminStepUpService
 import me.manga.kira.backend.security.AuthenticatedUser
 import me.manga.kira.backend.security.ClientIpResolver
@@ -25,20 +26,28 @@ class AdminStepUpController(private val stepUp: AdminStepUpService, private val 
         @AuthenticationPrincipal admin: AuthenticatedUser,
         httpRequest: HttpServletRequest,
     ): ResponseEntity<AdminStepUpResponse> {
-        val issued = stepUp.issue(admin.id, request.password, clientIpResolver.resolve(httpRequest))
-        return ResponseEntity
-            .ok()
-            .cacheControl(CacheControl.noStore())
-            .body(
-                AdminStepUpResponse(
-                    token = issued.token,
-                    expiresAt = issued.expiresAt,
-                    scope = AdminStepUpService.SOURCE_ADMIN_MUTATION_SCOPE,
-                ),
-            )
+        val scope = request.scope ?: AdminStepUpService.SOURCE_ADMIN_MUTATION_SCOPE
+        if (scope !in AdminStepUpService.ALLOWED_SCOPES) {
+            throw BadRequestException("Unsupported admin step-up scope.", code = "INVALID_STEP_UP_SCOPE")
+        }
+        val issued = stepUp.issue(admin.id, request.password, clientIpResolver.resolve(httpRequest), scope)
+        val builder = ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        if (issued.scope == AdminStepUpService.COMPLAINT_MODERATION_MUTATION_SCOPE) {
+            builder.header(AdminStepUpService.GRANT_ID_HEADER, issued.grantId.toString())
+        }
+        return builder.body(
+            AdminStepUpResponse(
+                token = issued.token,
+                expiresAt = issued.expiresAt,
+                scope = issued.scope,
+            ),
+        )
     }
 }
 
-data class AdminStepUpRequest(@field:NotBlank @field:Size(max = 256) val password: String = "")
+data class AdminStepUpRequest(
+    @field:NotBlank @field:Size(max = 256) val password: String = "",
+    @field:Size(max = 64) val scope: String? = null,
+)
 
 data class AdminStepUpResponse(val token: String, val expiresAt: Instant, val scope: String)

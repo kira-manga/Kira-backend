@@ -6,39 +6,53 @@ import org.slf4j.LoggerFactory
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
-import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 import java.sql.Timestamp
 import java.time.Clock
+import java.time.Instant
 import java.util.UUID
 
-/** Bounded scheduled deletion of expired prompts and results, including crash-left nonterminal rows. */
+/**
+ * Bounded multi-batch scheduled deletion of expired prompts and results, including crash-left
+ * nonterminal rows. Each batch runs in its own short transaction with `FOR UPDATE SKIP LOCKED`
+ * so concurrent publishers are never blocked by retention cleanup.
+ */
 @Component
 class CompletionRetentionService(
     private val jdbc: JdbcTemplate,
     private val properties: KiraCompletionProperties,
     private val clock: Clock,
     private val metrics: KiraMetrics,
+    private val transactions: TransactionTemplate,
 ) {
     @Scheduled(fixedDelayString = "\${kira.completion.cleanup-interval:PT1H}")
-    @Transactional
     fun cleanExpired(): Int {
         val now = clock.instant()
         val cutoff = now.minus(properties.retention)
-        // Every writer owns the request before touching its outcome. Select and lock one stable batch;
-        // a concurrent updater's state is rechecked by PostgreSQL when its row lock becomes available.
+        var totalDeleted = 0
+        for (batch in 0 until properties.cleanupMaxBatches) {
+            val deleted = transactions.execute { cleanOneBatch(now, cutoff) } ?: 0
+            totalDeleted += deleted
+            if (deleted < properties.cleanupBatchSize) break
+        }
+        if (totalDeleted > 0) log.info("Completion retention deleted {} expired requests", totalDeleted)
+        metrics.retentionDeleted(totalDeleted)
+        return totalDeleted
+    }
+
+    private fun cleanOneBatch(now: Instant, cutoff: Instant): Int {
+        // Every writer owns the request before touching its outcome. Select and lock one bounded
+        // batch without blocking on rows currently locked by in-flight completion writers.
         val expired = jdbc.query(
             """
             SELECT id, status FROM completion_requests
-            WHERE created_at < ? ORDER BY created_at, id LIMIT ? FOR UPDATE
+            WHERE created_at < ? ORDER BY created_at, id LIMIT ? FOR UPDATE SKIP LOCKED
             """.trimIndent(),
             { row, _ -> row.getObject("id", UUID::class.java) to row.getString("status") },
             Timestamp.from(cutoff),
             properties.cleanupBatchSize,
         )
-        if (expired.isEmpty()) {
-            metrics.retentionDeleted(0)
-            return 0
-        }
+        if (expired.isEmpty()) return 0
         val inFlight = expired.filter { it.second == "PENDING" || it.second == "RUNNING" }.map { it.first }
         if (inFlight.isNotEmpty()) {
             val slots = inFlight.joinToString(",") { "?" }
@@ -64,8 +78,6 @@ class CompletionRetentionService(
             *ids,
         )
         check(deleted == ids.size) { "completion expiry did not delete its owned requests" }
-        if (deleted > 0) log.info("Completion retention deleted {} expired requests", deleted)
-        metrics.retentionDeleted(deleted)
         return deleted
     }
 

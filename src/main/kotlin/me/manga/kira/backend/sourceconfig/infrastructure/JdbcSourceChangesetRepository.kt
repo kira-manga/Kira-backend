@@ -38,7 +38,18 @@ class JdbcSourceChangesetRepository(private val jdbc: JdbcTemplate) : SourceChan
 
     override fun findById(id: UUID): SourceChangeset? = jdbc.query("SELECT * FROM source_changesets WHERE id = ?", mapper, id).firstOrNull()
 
-    override fun findAll(): List<SourceChangeset> = jdbc.query("SELECT * FROM source_changesets ORDER BY updated_at DESC, id", mapper)
+    override fun findAll(limit: Int, offset: Int): List<SourceChangeset> {
+        require(limit in 1..SourceChangesetRepository.MAX_LIMIT) {
+            "limit must be between 1 and ${SourceChangesetRepository.MAX_LIMIT}"
+        }
+        require(offset >= 0) { "offset must be non-negative" }
+        return jdbc.query(
+            "SELECT * FROM source_changesets ORDER BY updated_at DESC, id LIMIT ? OFFSET ?",
+            mapper,
+            limit,
+            offset,
+        )
+    }
 
     override fun update(
         id: UUID,

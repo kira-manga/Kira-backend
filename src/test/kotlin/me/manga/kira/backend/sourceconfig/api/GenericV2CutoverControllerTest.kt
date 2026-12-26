@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.SerializationFeature
 import jakarta.servlet.ServletInputStream
 import me.manga.kira.backend.common.GlobalExceptionHandler
 import me.manga.kira.backend.common.exception.PayloadTooLargeException
+import me.manga.kira.backend.common.exception.UnauthorizedException
 import me.manga.kira.backend.security.AdminStepUpService
 import me.manga.kira.backend.security.AuthenticatedUser
 import me.manga.kira.backend.sourceconfig.application.GenericV2CutoverRejected
@@ -91,6 +92,7 @@ class GenericV2CutoverControllerTest {
         val response = mvc.post(BOOTSTRAP_PATH) {
             contentType = MediaType.parseMediaType("application/json;charset=ISO-8859-1")
             header(CONFIRMATION_HEADER, CONFIRMATION)
+            header(AdminStepUpService.HEADER, "valid-proof")
             content = body
         }.andExpect { status { isOk() } }.andReturn().response
 
@@ -118,8 +120,34 @@ class GenericV2CutoverControllerTest {
         assertEquals(origin.catalogChecksum, json["catalogChecksum"].textValue())
         assertEquals(origin.completedAt.toString(), json["completedAt"].textValue())
         assertEquals(origin.actorId.toString(), json["actorId"].textValue())
+        verify(stepUp).requireSourceMutation(admin.id, "valid-proof")
         verify(cutover).importBundled(body, CONFIRMATION, admin.id)
-        verifyNoMoreInteractions(cutover)
+        verifyNoMoreInteractions(cutover, stepUp)
+    }
+
+    @Test
+    fun `missing invalid or repeated step-up header is rejected before invoking cutover`() {
+        val body = """{"schemaVersion":1,"sources":[]}""".toByteArray(Charsets.UTF_8)
+        `when`(stepUp.requireSourceMutation(admin.id, null)).thenThrow(
+            UnauthorizedException("A fresh admin password verification is required.", code = "ADMIN_STEP_UP_REQUIRED"),
+        )
+        `when`(stepUp.requireSourceMutation(admin.id, "bad-proof")).thenThrow(
+            UnauthorizedException("A fresh admin password verification is required.", code = "ADMIN_STEP_UP_REQUIRED"),
+        )
+
+        listOf(emptyList(), listOf("bad-proof"), listOf("proof-1", "proof-2")).forEach { proofs ->
+            mvc.post(BOOTSTRAP_PATH) {
+                contentType = MediaType.APPLICATION_JSON
+                header(CONFIRMATION_HEADER, CONFIRMATION)
+                if (proofs.isNotEmpty()) header(AdminStepUpService.HEADER, *proofs.toTypedArray())
+                content = body
+            }.andExpect {
+                status { isUnauthorized() }
+                content { contentType(MediaType.APPLICATION_PROBLEM_JSON) }
+                jsonPath("$.errors[0].code") { value("ADMIN_STEP_UP_REQUIRED") }
+            }
+        }
+        verifyNoInteractions(cutover)
     }
 
     @Test
@@ -130,14 +158,16 @@ class GenericV2CutoverControllerTest {
         mvc.post(BOOTSTRAP_PATH) {
             contentType = MediaType.APPLICATION_JSON
             header(CONFIRMATION_HEADER, CONFIRMATION)
+            header(AdminStepUpService.HEADER, "valid-proof")
             content = body
         }.andExpect {
             status { isConflict() }
             jsonPath("$.detail") { value("source-catalog v2 cutover rejected: test core rejection.") }
         }
 
+        verify(stepUp).requireSourceMutation(admin.id, "valid-proof")
         verify(cutover).importBundled(body, CONFIRMATION, admin.id)
-        verifyNoMoreInteractions(cutover)
+        verifyNoMoreInteractions(cutover, stepUp)
     }
 
     @Test

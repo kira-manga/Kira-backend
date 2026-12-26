@@ -125,6 +125,34 @@ class SourceChangesetIT : AbstractAdminSourceIT() {
         assertEquals("active", sourceStatus("Only"))
     }
 
+    @Test
+    fun `changeset listing supports bounded limit and offset pagination and rejects invalid bounds`() {
+        val ids = (1..4).map { createChangeset() }
+        assertEquals(4, ids.size)
+
+        val page1 = mockMvc.get("/api/v1/admin/source-changesets?limit=2&offset=0") {
+            header("Authorization", "Bearer $adminToken")
+        }.andExpect { status { isOk() } }.andReturn().response.contentAsString
+        val page2 = mockMvc.get("/api/v1/admin/source-changesets?limit=2&offset=2") {
+            header("Authorization", "Bearer $adminToken")
+        }.andExpect { status { isOk() } }.andReturn().response.contentAsString
+
+        val firstIds = objectMapper.readTree(page1).map { it.get("id").asText() }
+        val secondIds = objectMapper.readTree(page2).map { it.get("id").asText() }
+        assertEquals(2, firstIds.size)
+        assertEquals(2, secondIds.size)
+        assertEquals(ids.toSet(), (firstIds + secondIds).toSet())
+
+        listOf("limit=0", "limit=201", "offset=-1").forEach { query ->
+            mockMvc.get("/api/v1/admin/source-changesets?$query") {
+                header("Authorization", "Bearer $adminToken")
+            }.andExpect {
+                status { isBadRequest() }
+                jsonPath("$.errors[0].code") { value("INVALID_PAGE") }
+            }
+        }
+    }
+
     private fun seedPublished(api: String) {
         createSource(SourceConfigFixtures.validGenericSource(api)).andExpect { status { isCreated() } }
         publish(api, 1).andExpect { status { isOk() } }

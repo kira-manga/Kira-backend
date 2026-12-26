@@ -97,6 +97,9 @@ abstract class AbstractIntegrationTest {
         jdbcTemplate.update("DELETE FROM admin_step_up_grants")
         jdbcTemplate.update("DELETE FROM completion_results")
         jdbcTemplate.update("DELETE FROM completion_requests")
+        jdbcTemplate.update("DELETE FROM complaint_idempotency_records")
+        jdbcTemplate.update("DELETE FROM complaints")
+        jdbcTemplate.update("DELETE FROM complaint_installations")
         jdbcTemplate.update("DELETE FROM users")
         // 3) Fresh sequence state (last_value NULL → next = START value 100).
         jdbcTemplate.execute("ALTER SEQUENCE seq_document_revision RESTART")

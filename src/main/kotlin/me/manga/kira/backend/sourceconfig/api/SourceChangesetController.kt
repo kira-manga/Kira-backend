@@ -11,6 +11,7 @@ import me.manga.kira.backend.sourceconfig.api.dto.SourceChangesetResponse
 import me.manga.kira.backend.sourceconfig.api.dto.SourceChangesetValidationResponse
 import me.manga.kira.backend.sourceconfig.application.ChangesetView
 import me.manga.kira.backend.sourceconfig.application.SourceChangesetService
+import me.manga.kira.backend.sourceconfig.domain.SourceChangesetRepository
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import java.util.UUID
 
@@ -41,7 +43,18 @@ class SourceChangesetController(private val changesets: SourceChangesetService, 
     }
 
     @GetMapping
-    fun list(): List<SourceChangesetResponse> = changesets.list().map { SourceChangesetResponse.of(it.changeset, it.operations) }
+    fun list(
+        @RequestParam(defaultValue = "100") limit: Int,
+        @RequestParam(defaultValue = "0") offset: Int,
+    ): List<SourceChangesetResponse> {
+        if (limit !in 1..SourceChangesetRepository.MAX_LIMIT || offset < 0) {
+            throw BadRequestException(
+                "limit must be between 1 and ${SourceChangesetRepository.MAX_LIMIT} and offset must be non-negative.",
+                code = "INVALID_PAGE",
+            )
+        }
+        return changesets.list(limit, offset).map { SourceChangesetResponse.of(it.changeset, it.operations) }
+    }
 
     @GetMapping("/{id}")
     fun get(@PathVariable id: UUID): ResponseEntity<SourceChangesetResponse> = response(changesets.get(id))

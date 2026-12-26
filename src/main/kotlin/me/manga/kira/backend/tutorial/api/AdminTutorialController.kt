@@ -1,6 +1,7 @@
 package me.manga.kira.backend.tutorial.api
 
 import jakarta.validation.Valid
+import me.manga.kira.backend.common.exception.BadRequestException
 import me.manga.kira.backend.tutorial.application.TutorialMediaService
 import me.manga.kira.backend.tutorial.application.TutorialService
 import org.springframework.http.HttpStatus
@@ -11,6 +12,7 @@ import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RequestPart
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
@@ -88,7 +90,18 @@ class AdminTutorialController(private val tutorials: TutorialService, private va
     fun uploadMedia(@RequestPart("file") file: MultipartFile) = TutorialMediaResponse.of(media.upload(file))
 
     @GetMapping("/tutorial-media")
-    fun media() = media.list().map(TutorialMediaResponse::of)
+    fun media(
+        @RequestParam(defaultValue = "100") limit: Int,
+        @RequestParam(defaultValue = "0") offset: Int,
+    ): List<TutorialMediaResponse> {
+        if (limit !in 1..TutorialMediaService.MAX_PAGE_LIMIT || offset < 0) {
+            throw BadRequestException(
+                "limit must be between 1 and ${TutorialMediaService.MAX_PAGE_LIMIT} and offset must be non-negative.",
+                code = "INVALID_PAGE",
+            )
+        }
+        return media.list(limit, offset).map(TutorialMediaResponse::of)
+    }
 
     @DeleteMapping("/tutorial-media/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

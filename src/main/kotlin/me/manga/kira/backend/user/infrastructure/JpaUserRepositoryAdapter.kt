@@ -61,7 +61,7 @@ class JpaUserRepositoryAdapter(private val jpa: SpringDataUserRepository) : User
     }
 
     override fun findPage(page: Int, size: Int): PagedUsers {
-        val result = jpa.findAll(PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "createdAt")))
+        val result = jpa.findAll(PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "createdAt", "id")))
         return PagedUsers(items = result.content.map { it.toDomain() }, total = result.totalElements)
     }
 

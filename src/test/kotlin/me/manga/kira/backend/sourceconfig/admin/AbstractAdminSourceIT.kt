@@ -118,10 +118,11 @@ abstract class AbstractAdminSourceIT : AbstractIntegrationTest() {
 
     protected fun toJson(document: SourceConfigDocument): String = modelJson.encodeToString(SourceConfigDocument.serializer(), document)
 
-    protected fun bootstrapRequest(rawBody: ByteArray = approvedBootstrapPayload()): ResultActionsDsl =
+    protected fun bootstrapRequest(rawBody: ByteArray = approvedBootstrapPayload(), proof: String? = issueStepUp()): ResultActionsDsl =
         mockMvc.post("/api/v1/admin/source-catalog-v2/cutover/import-bundled") {
             header("Authorization", "Bearer $adminToken")
             header("X-Kira-Bootstrap-Confirmation", GenericV2CutoverService.CONFIRMATION)
+            if (proof != null) header(AdminStepUpService.HEADER, proof)
             contentType = MediaType.APPLICATION_JSON
             content = rawBody
         }

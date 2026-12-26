@@ -48,7 +48,8 @@ class SourceChangesetService(
     fun get(id: UUID): ChangesetView = view(repository.findById(id) ?: throw SourceChangesetNotFoundException())
 
     @Transactional(readOnly = true)
-    fun list(): List<ChangesetView> = repository.findAll().map(::view)
+    fun list(limit: Int = SourceChangesetRepository.DEFAULT_LIMIT, offset: Int = 0): List<ChangesetView> =
+        repository.findAll(limit, offset).map(::view)
 
     @Transactional
     fun save(id: UUID, expectedVersion: Long, name: String, description: String?, operations: List<CatalogChange>, actorId: UUID): ChangesetView {

@@ -14,7 +14,7 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: read
@@ -35,6 +35,58 @@ jobs:
             fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           unset auth_header
           python3 -B scripts/ci/release_contract.py
+      - name: Run offline CI and Server3 Python contract tests
+        run: |
+          python3 -B -m unittest discover -s scripts/ci -p 'test_*.py' -v
+          python3 -B -m unittest discover -s deploy/server3 -p 'test_*.py' -v
+      - name: Validate Prometheus alert rules and scrape configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "${RUNNER_TEMP:?}/kira-promtool.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          version=3.14.0
+          archive="prometheus-${version}.linux-amd64.tar.gz"
+          sha256=f665c6da19eb7ba399c915d30c7d9793c9b417bf8a749b504bc470678631478d
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --connect-timeout 10 --max-time 120 \
+            "https://github.com/prometheus/prometheus/releases/download/v${version}/${archive}" \
+            --output "$work/$archive"
+          printf '%s  %s\n' "$sha256" "$work/$archive" | sha256sum --check --strict
+          tar --extract --gzip --file "$work/$archive" --directory "$work" \
+            "prometheus-${version}.linux-amd64/promtool"
+          promtool="$work/prometheus-${version}.linux-amd64/promtool"
+          timeout --kill-after=5s 30s "$promtool" check rules deploy/observability/alerts.yaml
+          timeout --kill-after=5s 60s "$promtool" test rules deploy/observability/alerts.test.yaml
+          timeout --kill-after=5s 30s "$promtool" check config deploy/observability/prometheus-scrape.yaml
+      - name: Fail-closed OSV dependency vulnerability scan
+        run: |
+          mkdir -p build/reports
+          osv_image=ghcr.io/google/osv-scanner@sha256:64e86bec6df2466feea5137fc7c78fb3b7c21ec077f014d7130f64810e50676b
+          docker run --rm --volume "$GITHUB_WORKSPACE/gradle.lockfile:/src/gradle.lockfile:ro" \
+            --volume "$GITHUB_WORKSPACE/build/reports:/reports" "$osv_image" scan source \
+            --lockfile /src/gradle.lockfile --format json --output-file /reports/osv.json
+      - name: Gitleaks secret scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/reports
+          gitleaks_version=8.30.1
+          gitleaks_sha256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          work="$(mktemp -d "${RUNNER_TEMP:?}/kira-gitleaks.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          archive="$work/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${gitleaks_version}/gitleaks_${gitleaks_version}_linux_x64.tar.gz" \
+            --output "$archive"
+          echo "$gitleaks_sha256  $archive" | sha256sum --check --strict
+          tar --extract --gzip --file "$archive" --directory "$work" gitleaks
+          "$work/gitleaks" git --no-banner --redact \
+            --report-format json --report-path build/reports/gitleaks.json .
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
         with:
           distribution: temurin
@@ -45,6 +97,56 @@ jobs:
           KIRA_PACKAGES_USER: ${{ github.actor }}
           KIRA_PACKAGES_READ_TOKEN: ${{ secrets.KIRA_PACKAGES_READ_TOKEN }}
         run: ./gradlew --no-daemon clean check bootJar cyclonedxBom
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build exact-SHA release candidate image for smoke and CVE scan
+        id: candidate_image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: kira-backend:${{ github.sha }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=1970-01-01T00:00:00Z
+            KIRA_PACKAGES_USER=${{ github.actor }}
+          secrets: |
+            github_token=${{ secrets.KIRA_PACKAGES_READ_TOKEN }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Production-profile container smoke check
+        env:
+          BUILDX_IMAGE_ID: ${{ steps.candidate_image.outputs.imageid }}
+        run: scripts/smoke/container-smoke.sh "$BUILDX_IMAGE_ID"
+      - name: Scan release candidate image for Critical/High CVEs (Grype)
+        env:
+          BUILDX_IMAGE_ID: ${{ steps.candidate_image.outputs.imageid }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          grype_version=0.118.0
+          grype_sha256=1d444c5e7360471815f7158f71935fcecc68a3c417d85c7344f770854300bba2
+          work="$(mktemp -d "${RUNNER_TEMP:?}/kira-grype.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          archive="$work/grype.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --connect-timeout 10 --max-time 120 \
+            "https://github.com/anchore/grype/releases/download/v${grype_version}/grype_${grype_version}_linux_amd64.tar.gz" \
+            --output "$archive"
+          printf '%s  %s\n' "$grype_sha256" "$archive" | sha256sum --check --strict
+          tar --extract --gzip --file "$archive" --directory "$work" grype
+          chmod 700 "$work/grype"
+          GRYPE_DB_CACHE_DIR="$work/db" "$work/grype" \
+            --config "$GITHUB_WORKSPACE/scripts/ci/grype.yaml" \
+            --fail-on high \
+            --scope squashed \
+            --output json \
+            --file build/reports/grype.json \
+            "docker:${BUILDX_IMAGE_ID}"
       - name: Upload validated release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -117,11 +219,19 @@ jobs:
             github_token=${{ secrets.KIRA_PACKAGES_READ_TOKEN }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
+      - name: Attest container image digest
+        uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
         with:
           subject-name: ghcr.io/kira-manga/kira-backend
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
+      - name: Attest built JAR and CycloneDX SBOMs
+        uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
+        with:
+          subject-path: |
+            build/libs/kira-backend-*.jar
+            build/reports/cyclonedx/bom.json
+            build/reports/cyclonedx/bom.xml
       - name: Publish GitHub release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:

@@ -80,7 +80,7 @@ class TutorialMediaService(
     }
 
     @Transactional(readOnly = true)
-    fun list(): List<StoredMedia> = repository.listMedia()
+    fun list(limit: Int = DEFAULT_PAGE_LIMIT, offset: Int = 0): List<StoredMedia> = repository.listMedia(limit, offset)
 
     fun loadForDelivery(id: UUID): Pair<StoredMedia, ByteArray> {
         val media = readOnlyTransactions.execute { repository.findMedia(id) } ?: throw TutorialMediaNotFoundException()
@@ -238,6 +238,8 @@ class TutorialMediaService(
     private enum class ImageFormat(val contentType: String) { JPEG("image/jpeg"), PNG("image/png") }
 
     companion object {
+        const val DEFAULT_PAGE_LIMIT = 100
+        const val MAX_PAGE_LIMIT = 200
         const val MAX_BYTES = TutorialMediaStorageLimits.MAX_BYTES
         const val MAX_DIMENSION = 4096
         const val MAX_PIXELS = 16_000_000L

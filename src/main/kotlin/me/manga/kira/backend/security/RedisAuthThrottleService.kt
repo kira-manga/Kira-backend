@@ -17,7 +17,8 @@ import java.util.UUID
 /**
  * Fenced two-dimension admission using Redis TIME. All script keys are explicitly declared; an
  * outside-Lua shortlist is only a hint, atomically revalidated before safe eviction. No local fallback.
- * Requires no independent Redis key eviction and a coordinated v2 auth-state cutover (SECURITY.md).
+ * Uses partitioned evictable/protected ZSETs under the v3 namespace so blocked buckets can never
+ * starve eviction at capacity.
  */
 @Service
 @ConditionalOnProperty(prefix = "kira.security.throttle", name = ["backend"], havingValue = "redis")
@@ -59,21 +60,37 @@ class RedisAuthThrottleService(
         }
     }
 
-    /** At most 64 oldest records, score then lexical key order. No retry or database-wide scan. */
+    /**
+     * At most 64 candidates: evictable ZSET oldest first, filled by soonest-expiring protected
+     * entries when evictable has fewer than 64 entries. Bounded O(64), no database-wide scan.
+     */
     private fun candidates(targets: List<String>): List<Candidate> = safely {
-        val entries = redis.opsForZSet().rangeWithScores(INDEX_KEY, 0, MAX_CANDIDATES - 1) ?: unavailable()
+        val excluded = targets.toHashSet()
+        val evictable = readIndexCandidates(EVICTABLE_INDEX_KEY, excluded)
+        if (evictable.size >= MAX_CANDIDATES) {
+            evictable.take(MAX_CANDIDATES.toInt())
+        } else {
+            val remaining = MAX_CANDIDATES.toInt() - evictable.size
+            val seen = excluded + evictable.map { it.key }
+            val protectedFallback = readIndexCandidates(PROTECTED_INDEX_KEY, seen).take(remaining)
+            evictable + protectedFallback
+        }
+    }
+
+    private fun readIndexCandidates(indexKey: String, excluded: Set<String>): List<Candidate> {
+        val entries = redis.opsForZSet().rangeWithScores(indexKey, 0, MAX_CANDIDATES - 1) ?: unavailable()
         if (entries.size > MAX_CANDIDATES) unavailable()
-        entries.map { entry ->
+        return entries.map { entry ->
             val key = entry.value ?: unavailable()
             val score = entry.score ?: unavailable()
             if (!BUCKET_KEY.matches(key)) unavailable()
             if (!score.isFinite() || score < 0 || score != score.toLong().toDouble()) unavailable()
             Candidate(key, score.toLong())
-        }.filter { it.key !in targets }.sortedWith(compareBy({ it.score }, { it.key }))
+        }.filter { it.key !in excluded }.sortedWith(compareBy({ it.score }, { it.key }))
     }
 
     private fun execute(mode: String, targets: List<String>, token: String, candidates: List<Candidate> = emptyList()): Long = safely {
-        val keys = listOf(INDEX_KEY) + (targets + candidates.map { it.key }).flatMap { listOf(it, "$it:attempts") }
+        val keys = listOf(EVICTABLE_INDEX_KEY, PROTECTED_INDEX_KEY) + (targets + candidates.map { it.key }).flatMap { listOf(it, "$it:attempts") }
         val args = listOf(
             mode, token,
             config.loginFailureThreshold.toString(), config.loginIpFailureThreshold.toString(),
@@ -115,8 +132,9 @@ class RedisAuthThrottleService(
 
     private companion object {
         val log = LoggerFactory.getLogger(RedisAuthThrottleService::class.java)
-        const val KEY_PREFIX = "kira:auth-throttle:v2"
-        const val INDEX_KEY = "$KEY_PREFIX:index"
+        const val KEY_PREFIX = "kira:auth-throttle:v3"
+        const val EVICTABLE_INDEX_KEY = "$KEY_PREFIX:evictable"
+        const val PROTECTED_INDEX_KEY = "$KEY_PREFIX:protected"
         const val EMAIL_KEY_CAP = 320
         const val MAX_CANDIDATES = 64L
         const val MAX_SCRIPT_INTEGER = 9_007_199_254_740_991L

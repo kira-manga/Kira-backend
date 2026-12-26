@@ -56,13 +56,15 @@ class SourceConfigConditionalResponseTest {
         `when`(clientQuery.documentForClient(listOf("1.2.3"))).thenReturn(latest)
         `when`(admin.getDocument(historical.documentRevision)).thenReturn(historical)
         `when`(clientQuery.manifestForClient(null)).thenReturn(manifest)
+        `when`(catalogQuery.latestManifest()).thenReturn(manifest)
         `when`(catalogQuery.publishedArtifact(artifact.api, artifact.sourceRevision)).thenReturn(artifact)
         val documents = DocumentResponseWriter()
+        val catalogWriter = SourceCatalogV2ResponseWriter()
         mockMvc =
             MockMvcBuilders.standaloneSetup(
                 SourceDocumentController(clientQuery, documents, signer),
-                AdminDocumentsController(admin, documents, mock(AdminStepUpService::class.java)),
-                SourceCatalogV2Controller(catalogQuery, SourceCatalogV2ResponseWriter(), clientQuery),
+                AdminDocumentsController(admin, documents, mock(AdminStepUpService::class.java), catalogQuery, catalogWriter),
+                SourceCatalogV2Controller(catalogQuery, catalogWriter, clientQuery),
             ).build()
     }
 
@@ -159,6 +161,15 @@ class SourceConfigConditionalResponseTest {
             path = "/api/v2/source-config/manifest",
             body = manifest.manifestJson,
             headers = configHeaders(manifest.catalogRevision, manifest.checksum, "kira-source-catalog-manifest-v1") + publicCacheHeaders(),
+        ),
+        Delivery(
+            name = "admin latest v2 signed manifest",
+            path = "/api/v1/admin/documents/latest/manifest",
+            body = manifest.manifestJson,
+            headers = configHeaders(manifest.catalogRevision, manifest.checksum, "kira-source-catalog-manifest-v1") + mapOf(
+                HttpHeaders.CACHE_CONTROL to "no-store, no-transform",
+                "X-Content-Type-Options" to "nosniff",
+            ),
         ),
         Delivery(
             name = "v2 immutable source revision",

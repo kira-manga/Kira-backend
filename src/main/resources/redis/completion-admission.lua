@@ -45,7 +45,8 @@ local pins = 0
 local owned = nil
 local members = {}
 if kind == 'hash' then
-  if redis.call('HLEN', key) > capacity then return -1 end
+  local hlen = redis.call('HLEN', key)
+  if hlen > ((acquiring or activating) and capacity or MAX_LEASES) then return -1 end
   members = redis.call('HGETALL', key)
   for i = 1, #members, 2 do
     local value = members[i + 1]

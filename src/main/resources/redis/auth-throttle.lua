@@ -1,4 +1,4 @@
--- KEYS: index, then explicit (metadata, attempt-set) pairs for targets, then <=64 candidates.
+-- KEYS: evictable index, protected index, then explicit (metadata, attempt-set) pairs for targets, then <=64 candidates.
 -- ARGV: mode, token, identity/IP thresholds, initial/max block, failure window, lease,
 -- registration cap/window, global capacity, then each candidate's pre-read index score.
 -- No database-derived key is accessed: every key below came from KEYS. Preflight does no writes.
@@ -7,7 +7,7 @@ local completing = mode == 'success' or mode == 'failure'
 local registering = mode == 'register'
 if mode ~= 'begin' and not completing and not registering then return -1 end
 local targetCount = registering and 1 or 2
-local candidateCount = (#KEYS - 1) / 2 - targetCount
+local candidateCount = (#KEYS - 2) / 2 - targetCount
 if candidateCount < 0 or candidateCount > 64 or candidateCount ~= math.floor(candidateCount) then return -1 end
 if completing and candidateCount ~= 0 then return -1 end
 local token = ARGV[2]
@@ -34,25 +34,38 @@ for i = 3, 11 do
     if not integer(ARGV[i]) or tonumber(ARGV[i]) < 1 then return -1 end
 end
 if maxEntries < 2 or maxBlock < initialBlock or lease > 300000 then return -1 end
-if redis.call('TYPE', KEYS[1]).ok ~= 'none' and redis.call('TYPE', KEYS[1]).ok ~= 'zset' then return -1 end
+if KEYS[1] == KEYS[2] then return -1 end
+local evictableType = redis.call('TYPE', KEYS[1]).ok
+local protectedType = redis.call('TYPE', KEYS[2]).ok
+if (evictableType ~= 'none' and evictableType ~= 'zset') or (protectedType ~= 'none' and protectedType ~= 'zset') then return -1 end
 
 local function readBucket(pair, expectedKind)
-    local meta = KEYS[2 + (pair - 1) * 2]
-    local attempts = KEYS[3 + (pair - 1) * 2]
+    local meta = KEYS[3 + (pair - 1) * 2]
+    local attempts = KEYS[4 + (pair - 1) * 2]
     local metaType = redis.call('TYPE', meta).ok
     local attemptType = redis.call('TYPE', attempts).ok
     if (metaType ~= 'none' and metaType ~= 'hash') or (attemptType ~= 'none' and attemptType ~= 'zset') then return nil end
-    local score = redis.call('ZSCORE', KEYS[1], meta)
+    local evictableScore = redis.call('ZSCORE', KEYS[1], meta)
+    local protectedScore = redis.call('ZSCORE', KEYS[2], meta)
+    if evictableScore ~= false and protectedScore ~= false then return nil end
+    local score = evictableScore ~= false and evictableScore or protectedScore
     local live = redis.call('ZCOUNT', attempts, '(' .. nowText, '+inf')
-    local latest = redis.call('ZREVRANGE', attempts, 0, 0, 'WITHSCORES')
+    local top = redis.call('ZREVRANGE', attempts, 0, 1, 'WITHSCORES')
     local lastDeadline = 0
-    if latest[2] then
-        lastDeadline = integer(latest[2])
+    local secondDeadline = 0
+    local topMember = nil
+    if top[2] then
+        lastDeadline = integer(top[2])
         if not lastDeadline then return nil end
+        topMember = top[1]
+    end
+    if top[4] then
+        secondDeadline = integer(top[4])
+        if not secondDeadline then return nil end
     end
     local b = {
         meta = meta, attempts = attempts, indexed = score ~= false, score = score and tonumber(score),
-        exists = metaType ~= 'none', live = live, latest = lastDeadline,
+        exists = metaType ~= 'none', live = live, latest = lastDeadline, secondLatest = secondDeadline, topMember = topMember,
         kind = expectedKind, failures = 0, lastFailure = 0, nextBlock = initialBlock, blockedUntil = 0,
         count = 0, windowStart = now, lastUpdate = now, expiresAt = 0
     }
@@ -118,7 +131,8 @@ local victims = {}
 if not completing then
     local missing = 0
     for _, b in ipairs(targets) do if not b.indexed then missing = missing + 1 end end
-    local needed = redis.call('ZCARD', KEYS[1]) + missing - maxEntries
+    local totalIndexed = redis.call('ZCARD', KEYS[1]) + redis.call('ZCARD', KEYS[2])
+    local needed = totalIndexed + missing - maxEntries
     if needed > 0 then
         -- The bounded pre-read is not eviction authority. Revalidate membership, exact score and protection.
         local candidates = {}
@@ -134,7 +148,7 @@ if not completing then
                 excluded[b.meta] = true
             end
         end
-        -- Pre-read ordering is score, then lexical metadata key. Expired candidates take precedence.
+        -- Pre-read ordering is evictable first (score, lexical key), then expired protected fallback. Expired take precedence.
         for _, deadFirst in ipairs({ true, false }) do
             for _, b in ipairs(candidates) do
                 if (not b.exists or b.expiresAt <= now) == deadFirst and #victims < needed then victims[#victims + 1] = b end
@@ -150,8 +164,25 @@ for i, b in ipairs(targets) do
     if registering then
         b.count = b.count + 1
         b.expiresAt = b.windowStart + registrationWindow
+        if b.count >= registrationCap and b.windowStart + registrationWindow > now then
+            b.destIndex = KEYS[2]
+            b.otherIndex = KEYS[1]
+            b.destScore = b.windowStart + registrationWindow
+        else
+            b.destIndex = KEYS[1]
+            b.otherIndex = KEYS[2]
+            b.destScore = now
+        end
     else
-        if mode == 'begin' then b.latest = math.max(b.latest, now + lease) end
+        local remainingLive
+        if mode == 'begin' then
+            remainingLive = b.live + 1
+            b.latest = math.max(b.latest, now + lease)
+        else
+            remainingLive = b.live - 1
+            local nextDeadline = (b.topMember == token) and b.secondLatest or b.latest
+            b.latest = nextDeadline > now and nextDeadline or 0
+        end
         if mode == 'success' and i == 1 then b.failures, b.lastFailure, b.nextBlock, b.blockedUntil = 0, 0, initialBlock, 0 end
         if mode == 'failure' then
             b.failures = b.failures + 1
@@ -163,13 +194,25 @@ for i, b in ipairs(targets) do
             end
         end
         b.expiresAt = math.max(now + window, b.lastFailure + window, b.blockedUntil, b.latest)
+        if remainingLive > 0 or b.blockedUntil > now then
+            b.destIndex = KEYS[2]
+            b.otherIndex = KEYS[1]
+            b.destScore = math.max(b.blockedUntil, b.latest)
+        else
+            b.destIndex = KEYS[1]
+            b.otherIndex = KEYS[2]
+            b.destScore = now
+        end
     end
-    if not integer(b.expiresAt) or not integer(b.latest) or not integer(b.blockedUntil) or not integer(b.nextBlock) then return -1 end
+    if not integer(b.expiresAt) or not integer(b.latest) or not integer(b.blockedUntil) or not integer(b.nextBlock) or not integer(b.destScore) then
+        return -1
+    end
 end
 
 for _, b in ipairs(victims) do
     redis.call('DEL', b.meta, b.attempts)
     redis.call('ZREM', KEYS[1], b.meta)
+    redis.call('ZREM', KEYS[2], b.meta)
 end
 for _, b in ipairs(targets) do
     redis.call('ZREMRANGEBYSCORE', b.attempts, '-inf', nowText)
@@ -183,8 +226,9 @@ for _, b in ipairs(targets) do
         if b.latest > now then redis.call('PEXPIREAT', b.attempts, decimal(b.latest)) end
     end
     redis.call('PEXPIREAT', b.meta, decimal(b.expiresAt))
-    redis.call('ZADD', KEYS[1], nowText, b.meta)
-    -- Never shorten the global index horizon when a different bucket has shorter retention.
-    if redis.call('PEXPIRETIME', KEYS[1]) < b.expiresAt then redis.call('PEXPIREAT', KEYS[1], decimal(b.expiresAt)) end
+    redis.call('ZREM', b.otherIndex, b.meta)
+    redis.call('ZADD', b.destIndex, decimal(b.destScore), b.meta)
+    -- Never shorten the destination index horizon when a different bucket has shorter retention.
+    if redis.call('PEXPIRETIME', b.destIndex) < b.expiresAt then redis.call('PEXPIREAT', b.destIndex, decimal(b.expiresAt)) end
 end
 return completing and 1 or 0

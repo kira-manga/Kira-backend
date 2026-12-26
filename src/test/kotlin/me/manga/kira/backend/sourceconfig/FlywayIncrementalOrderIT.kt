@@ -53,9 +53,9 @@ class FlywayIncrementalOrderIT {
 
             flyway(database, MigrationVersion.LATEST).migrate()
             assertEquals(
-                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3"),
+                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15"),
                 historyVersions(database),
-                "V4 through V13.3 apply on top, in order",
+                "V4 through V15 apply on top, in order",
             )
         }
     }
@@ -68,9 +68,9 @@ class FlywayIncrementalOrderIT {
 
             flyway(database, MigrationVersion.LATEST).migrate()
             assertEquals(
-                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3"),
+                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15"),
                 historyVersions(database),
-                "V5 through V13.3 apply on top, in order",
+                "V5 through V15 apply on top, in order",
             )
         }
     }

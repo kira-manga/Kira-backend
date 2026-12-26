@@ -1,8 +1,10 @@
 package me.manga.kira.backend.tutorial
 
+import com.fasterxml.jackson.databind.ObjectMapper
 import me.manga.kira.backend.audit.application.AuditService
 import me.manga.kira.backend.audit.domain.AuditAction
 import me.manga.kira.backend.config.KiraTutorialProperties
+import me.manga.kira.backend.security.JwtService
 import me.manga.kira.backend.support.AbstractIntegrationTest
 import me.manga.kira.backend.tutorial.application.ReorderItem
 import me.manga.kira.backend.tutorial.application.TutorialConflictException
@@ -20,6 +22,8 @@ import me.manga.kira.backend.tutorial.domain.TutorialContent
 import me.manga.kira.backend.tutorial.domain.TutorialLifecycle
 import me.manga.kira.backend.tutorial.domain.TutorialRepository
 import me.manga.kira.backend.tutorial.domain.TutorialStep
+import me.manga.kira.backend.user.domain.Role
+import me.manga.kira.backend.user.domain.UserRepository
 import org.hamcrest.Matchers.equalTo
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -65,6 +69,12 @@ class TutorialLifecycleIT : AbstractIntegrationTest() {
     @Autowired lateinit var startupValidator: TutorialStartupValidator
 
     @Autowired lateinit var transactionManager: PlatformTransactionManager
+
+    @Autowired lateinit var users: UserRepository
+
+    @Autowired lateinit var jwtService: JwtService
+
+    @Autowired lateinit var objectMapper: ObjectMapper
 
     @Test
     fun `seed media import restores a missing file`() {
@@ -514,6 +524,35 @@ class TutorialLifecycleIT : AbstractIntegrationTest() {
         } finally {
             pool.shutdownNow()
             assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun `tutorial media admin listing supports bounded limit and offset pagination`() {
+        val uploaded = (1..3).map { pixel -> media.importSeedAsset(png(pixel), published = false).id }
+        val admin = users.create("tutorial-media-page-${UUID.randomUUID()}@test.local", "{noop}unused", Role.ADMIN)
+        val token = jwtService.issue(admin).value
+
+        val page1 = mockMvc.get("/api/v1/admin/tutorial-media?limit=2&offset=0") {
+            header("Authorization", "Bearer $token")
+        }.andExpect { status { isOk() } }.andReturn().response.contentAsString
+        val page2 = mockMvc.get("/api/v1/admin/tutorial-media?limit=2&offset=2") {
+            header("Authorization", "Bearer $token")
+        }.andExpect { status { isOk() } }.andReturn().response.contentAsString
+
+        val firstIds = objectMapper.readTree(page1).map { UUID.fromString(it.get("id").asText()) }
+        val secondIds = objectMapper.readTree(page2).map { UUID.fromString(it.get("id").asText()) }
+        assertEquals(2, firstIds.size)
+        assertEquals(1, secondIds.size)
+        assertEquals(uploaded.toSet(), (firstIds + secondIds).toSet())
+
+        listOf("limit=0", "limit=201", "offset=-1").forEach { query ->
+            mockMvc.get("/api/v1/admin/tutorial-media?$query") {
+                header("Authorization", "Bearer $token")
+            }.andExpect {
+                status { isBadRequest() }
+                jsonPath("$.errors[0].code") { value("INVALID_PAGE") }
+            }
         }
     }
 

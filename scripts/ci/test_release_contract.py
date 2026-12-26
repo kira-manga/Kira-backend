@@ -413,6 +413,37 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                     "every action must be pinned to a 40-hex commit SHA",
                 )
 
+    def test_validate_job_enforces_supply_chain_observability_smoke_and_cve_gates(self) -> None:
+        validate_text = "\n".join(self.jobs["validate"])
+        for required in (
+            "osv-scanner@sha256:",
+            "gitleaks",
+            "promtool",
+            "alerts.test.yaml",
+            "unittest discover -s scripts/ci",
+            "scripts/smoke/container-smoke.sh",
+            "scripts/ci/grype.yaml",
+            "--fail-on high",
+        ):
+            self.assertIn(required, validate_text)
+
+    def test_publish_job_attests_container_jar_and_sboms(self) -> None:
+        publish_text = "\n".join(self.jobs["publish"])
+        self.assertEqual(publish_text.count("actions/attest-build-provenance@"), 2)
+        self.assertIn("subject-digest: ${{ steps.image.outputs.digest }}", publish_text)
+        self.assertIn("subject-path:", publish_text)
+        self.assertIn("build/libs/kira-backend-*.jar", publish_text)
+        self.assertIn("build/reports/cyclonedx/bom.json", publish_text)
+        self.assertIn("build/reports/cyclonedx/bom.xml", publish_text)
+
+    def test_ci_workflow_enforces_container_cve_scan_with_pinned_grype(self) -> None:
+        ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("scripts/ci/grype.yaml", ci_text)
+        self.assertIn("grype_version=0.118.0", ci_text)
+        self.assertIn("--fail-on high", ci_text)
+        self.assertIn("docker:${BUILDX_IMAGE_ID}", ci_text)
+        self.assertTrue((ROOT / "scripts" / "ci" / "grype.yaml").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
