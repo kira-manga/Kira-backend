@@ -217,7 +217,7 @@ class InstallationAuthServiceTransactionTest {
             installations,
             idempotency,
             ComplaintIdempotencyExecutor(idempotency, complaintProperties, objectMapper, clock),
-            ComplaintCursorCodec(keyProvider, complaintProperties, clock),
+            ComplaintCursorCodec(keyProvider, complaintProperties, objectMapper, clock),
             complaintProperties,
             objectMapper,
             clock,

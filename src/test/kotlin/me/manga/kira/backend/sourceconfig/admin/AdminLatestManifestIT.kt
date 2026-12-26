@@ -133,44 +133,40 @@ class AdminLatestManifestIT : AbstractAdminSourceIT() {
         }
     }
 
-    private fun startPinnedContext(
-        baselineDocChecksum: String,
-        baselineManifestChecksum: String,
-        pinnedDocChecksum: String,
-        pinnedManifestChecksum: String,
-    ) = SpringApplicationBuilder(KiraBackendApplication::class.java)
-        .web(WebApplicationType.SERVLET)
-        .registerShutdownHook(false)
-        .run(
-            "--spring.profiles.active=test",
-            "--spring.datasource.url=${AbstractIntegrationTest.postgres.jdbcUrl}",
-            "--spring.datasource.username=${AbstractIntegrationTest.postgres.username}",
-            "--spring.datasource.password=${AbstractIntegrationTest.postgres.password}",
-            "--spring.datasource.hikari.maximum-pool-size=4",
-            "--spring.datasource.hikari.minimum-idle=1",
-            "--spring.flyway.enabled=true",
-            "--server.address=127.0.0.1",
-            "--server.port=0",
-            "--kira.admin.seed-enabled=false",
-            "--kira.tutorial.seed-enabled=false",
-            "--kira.tutorial.media-directory=${environment.getRequiredProperty("kira.tutorial.media-directory")}",
-            "--kira.security.jwt-secret=${JwtTestSupport.TEST_JWT_SECRET_BASE64}",
-            "--kira.security.throttle.backend=memory",
-            "--kira.security.throttle.instance-count=1",
-            "--kira.signing.enabled=true",
-            "--kira.signing.active-key-id=${environment.getRequiredProperty("kira.signing.active-key-id")}",
-            "--kira.signing.private-key=${environment.getRequiredProperty("kira.signing.private-key")}",
-            "--kira.signing.verification-keys[0].key-id=${environment.getRequiredProperty("kira.signing.verification-keys[0].key-id")}",
-            "--kira.signing.verification-keys[0].public-key=${environment.getRequiredProperty("kira.signing.verification-keys[0].public-key")}",
-            "--kira.client-catalog.enabled=true",
-            "--kira.client-catalog.baseline.revision=100",
-            "--kira.client-catalog.baseline.document-checksum=$baselineDocChecksum",
-            "--kira.client-catalog.baseline.manifest-checksum=$baselineManifestChecksum",
-            "--kira.client-catalog.pinned-versions[0].app-version=2.1.0",
-            "--kira.client-catalog.pinned-versions[0].snapshot.revision=101",
-            "--kira.client-catalog.pinned-versions[0].snapshot.document-checksum=$pinnedDocChecksum",
-            "--kira.client-catalog.pinned-versions[0].snapshot.manifest-checksum=$pinnedManifestChecksum",
-        )
+    private fun startPinnedContext(baseDoc: String, baseManifest: String, pinDoc: String, pinManifest: String) =
+        SpringApplicationBuilder(KiraBackendApplication::class.java)
+            .web(WebApplicationType.SERVLET)
+            .registerShutdownHook(false)
+            .run(
+                "--spring.profiles.active=test",
+                "--spring.datasource.url=${AbstractIntegrationTest.postgres.jdbcUrl}",
+                "--spring.datasource.username=${AbstractIntegrationTest.postgres.username}",
+                "--spring.datasource.password=${AbstractIntegrationTest.postgres.password}",
+                "--spring.datasource.hikari.maximum-pool-size=4",
+                "--spring.datasource.hikari.minimum-idle=1",
+                "--spring.flyway.enabled=true",
+                "--server.address=127.0.0.1",
+                "--server.port=0",
+                "--kira.admin.seed-enabled=false",
+                "--kira.tutorial.seed-enabled=false",
+                "--kira.tutorial.media-directory=${environment.getRequiredProperty("kira.tutorial.media-directory")}",
+                "--kira.security.jwt-secret=${JwtTestSupport.TEST_JWT_SECRET_BASE64}",
+                "--kira.security.throttle.backend=memory",
+                "--kira.security.throttle.instance-count=1",
+                "--kira.signing.enabled=true",
+                "--kira.signing.active-key-id=${environment.getRequiredProperty("kira.signing.active-key-id")}",
+                "--kira.signing.private-key=${environment.getRequiredProperty("kira.signing.private-key")}",
+                "--kira.signing.verification-keys[0].key-id=${environment.getRequiredProperty("kira.signing.verification-keys[0].key-id")}",
+                "--kira.signing.verification-keys[0].public-key=${environment.getRequiredProperty("kira.signing.verification-keys[0].public-key")}",
+                "--kira.client-catalog.enabled=true",
+                "--kira.client-catalog.baseline.revision=100",
+                "--kira.client-catalog.baseline.document-checksum=$baseDoc",
+                "--kira.client-catalog.baseline.manifest-checksum=$baseManifest",
+                "--kira.client-catalog.pinned-versions[0].app-version=2.1.0",
+                "--kira.client-catalog.pinned-versions[0].snapshot.revision=101",
+                "--kira.client-catalog.pinned-versions[0].snapshot.document-checksum=$pinDoc",
+                "--kira.client-catalog.pinned-versions[0].snapshot.manifest-checksum=$pinManifest",
+            )
 
     private fun documentChecksum(revision: Long): String = requireNotNull(
         jdbcTemplate.queryForObject(
