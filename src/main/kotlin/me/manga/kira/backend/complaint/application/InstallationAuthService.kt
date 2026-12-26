@@ -46,12 +46,7 @@ data class IssuedInstallationSession(
     val issuedAt: Instant,
 )
 
-data class AuthenticatedInstallation(
-    val installationId: UUID,
-    val dataScopeId: UUID,
-    val credentialVersion: Long,
-    val platform: ComplaintPlatform,
-)
+data class AuthenticatedInstallation(val installationId: UUID, val dataScopeId: UUID, val credentialVersion: Long, val platform: ComplaintPlatform)
 
 @Service
 class InstallationAuthService(
@@ -96,13 +91,7 @@ class InstallationAuthService(
 
     fun configuredDataScopeId(): UUID = UUID.fromString(complaintProperties.dataScopeId)
 
-    fun enroll(
-        installationId: UUID,
-        rawSecret: String,
-        platform: ComplaintPlatform,
-        expectedDataScopeId: UUID,
-        clientIp: String,
-    ): IssuedInstallationSession {
+    fun enroll(installationId: UUID, rawSecret: String, platform: ComplaintPlatform, expectedDataScopeId: UUID, clientIp: String): IssuedInstallationSession {
         throttle.checkRegistrationAllowed(clientIp)
         validateSecret(rawSecret)
         val activeScope = configuredDataScopeId()
@@ -129,12 +118,7 @@ class InstallationAuthService(
         return issueToken(created, now)
     }
 
-    fun createSession(
-        installationId: UUID,
-        rawSecret: String,
-        expectedDataScopeId: UUID,
-        clientIp: String,
-    ): IssuedInstallationSession {
+    fun createSession(installationId: UUID, rawSecret: String, expectedDataScopeId: UUID, clientIp: String): IssuedInstallationSession {
         validateSecret(rawSecret)
         return throttle.beginLoginAttempt("inst:$installationId", clientIp).use { attempt ->
             val existing = transactions.execute { installations.findById(installationId) }
@@ -156,13 +140,7 @@ class InstallationAuthService(
         }
     }
 
-    fun deleteAll(
-        installationId: UUID,
-        rawSecret: String,
-        credentialVersion: Long,
-        dataScopeId: UUID,
-        clientIp: String,
-    ) {
+    fun deleteAll(installationId: UUID, rawSecret: String, credentialVersion: Long, dataScopeId: UUID, clientIp: String) {
         validateSecret(rawSecret)
         throttle.beginLoginAttempt("inst-del:$installationId", clientIp).use { attempt ->
             val now = ComplaintTextRules.truncateMicros(clock.instant())
@@ -219,10 +197,7 @@ class InstallationAuthService(
         return AuthenticatedInstallation(record.installationId, record.dataScopeId, record.credentialVersion, record.platform)
     }
 
-    private fun checkInstallationActive(
-        existing: ComplaintInstallation,
-        attempt: me.manga.kira.backend.security.AuthLoginAttempt,
-    ) {
+    private fun checkInstallationActive(existing: ComplaintInstallation, attempt: me.manga.kira.backend.security.AuthLoginAttempt) {
         when (existing.status) {
             InstallationStatus.ACTIVE -> Unit
 

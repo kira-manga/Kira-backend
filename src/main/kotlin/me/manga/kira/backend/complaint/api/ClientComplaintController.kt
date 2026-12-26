@@ -165,9 +165,8 @@ class ClientComplaintController(
         return parsed
     }
 
-    private fun parseType(raw: String): ComplaintType =
-        ComplaintType.entries.firstOrNull { it.name == raw }
-            ?: throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
+    private fun parseType(raw: String): ComplaintType = ComplaintType.entries.firstOrNull { it.name == raw }
+        ?: throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
 
     private fun parseMetadata(body: ObjectNode): ComplaintMetadataInput {
         val meta = body.get("metadata") as? ObjectNode

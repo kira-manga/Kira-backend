@@ -96,12 +96,11 @@ class AdminStepUpService(
         return requiresNew.execute { consumeScoped(userId, token, COMPLAINT_MODERATION_MUTATION_SCOPE) }
     }
 
-    fun requireComplaintModerationMutation(userId: UUID, token: String?): UUID =
-        consumeComplaintModerationMutation(userId, token)
-            ?: throw UnauthorizedException(
-                "A fresh admin password verification is required.",
-                code = "ADMIN_STEP_UP_REQUIRED",
-            )
+    fun requireComplaintModerationMutation(userId: UUID, token: String?): UUID = consumeComplaintModerationMutation(userId, token)
+        ?: throw UnauthorizedException(
+            "A fresh admin password verification is required.",
+            code = "ADMIN_STEP_UP_REQUIRED",
+        )
 
     private fun consumeScoped(userId: UUID, token: String?, scope: String): UUID? {
         if (token.isNullOrBlank() || token.length > MAX_TOKEN_CHARS) return null
@@ -128,9 +127,4 @@ class AdminStepUpService(
     }
 }
 
-data class IssuedAdminStepUp(
-    val grantId: UUID,
-    val token: String,
-    val expiresAt: Instant,
-    val scope: String = AdminStepUpService.SOURCE_ADMIN_MUTATION_SCOPE,
-)
+data class IssuedAdminStepUp(val grantId: UUID, val token: String, val expiresAt: Instant, val scope: String = AdminStepUpService.SOURCE_ADMIN_MUTATION_SCOPE)

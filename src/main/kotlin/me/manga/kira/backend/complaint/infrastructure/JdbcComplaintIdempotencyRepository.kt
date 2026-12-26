@@ -17,12 +17,7 @@ import java.util.UUID
 
 @Repository
 class JdbcComplaintIdempotencyRepository(private val jdbc: JdbcTemplate) : ComplaintIdempotencyRepository {
-    override fun find(
-        actorKind: ComplaintIdempotencyActorKind,
-        actorId: UUID,
-        dataScopeId: UUID,
-        key: UUID,
-    ): ComplaintIdempotencyRecord? = jdbc.query(
+    override fun find(actorKind: ComplaintIdempotencyActorKind, actorId: UUID, dataScopeId: UUID, key: UUID): ComplaintIdempotencyRecord? = jdbc.query(
         """
         SELECT * FROM complaint_idempotency_records
         WHERE actor_kind = ? AND actor_id = ? AND data_scope_id = ? AND idempotency_key = ?
@@ -63,11 +58,7 @@ class JdbcComplaintIdempotencyRepository(private val jdbc: JdbcTemplate) : Compl
         false
     }
 
-    override fun deleteAllForActor(
-        actorKind: ComplaintIdempotencyActorKind,
-        actorId: UUID,
-        dataScopeId: UUID,
-    ): Int = jdbc.update(
+    override fun deleteAllForActor(actorKind: ComplaintIdempotencyActorKind, actorId: UUID, dataScopeId: UUID): Int = jdbc.update(
         "DELETE FROM complaint_idempotency_records WHERE actor_kind = ? AND actor_id = ? AND data_scope_id = ?",
         actorKind.name,
         actorId,

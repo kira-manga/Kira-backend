@@ -30,7 +30,9 @@ class CompletionRetentionService(
         val now = clock.instant()
         val cutoff = now.minus(properties.retention)
         var totalDeleted = 0
-        for (batch in 0 until properties.cleanupMaxBatches) {
+        var batches = 0
+        while (batches < properties.cleanupMaxBatches) {
+            batches++
             val deleted = transactions.execute { cleanOneBatch(now, cutoff) } ?: 0
             totalDeleted += deleted
             if (deleted < properties.cleanupBatchSize) break

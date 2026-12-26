@@ -43,10 +43,7 @@ class SourceChangesetController(private val changesets: SourceChangesetService, 
     }
 
     @GetMapping
-    fun list(
-        @RequestParam(defaultValue = "100") limit: Int,
-        @RequestParam(defaultValue = "0") offset: Int,
-    ): List<SourceChangesetResponse> {
+    fun list(@RequestParam(defaultValue = "100") limit: Int, @RequestParam(defaultValue = "0") offset: Int): List<SourceChangesetResponse> {
         if (limit !in 1..SourceChangesetRepository.MAX_LIMIT || offset < 0) {
             throw BadRequestException(
                 "limit must be between 1 and ${SourceChangesetRepository.MAX_LIMIT} and offset must be non-negative.",

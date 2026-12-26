@@ -3,9 +3,9 @@ package me.manga.kira.backend.complaint.api
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import jakarta.servlet.http.HttpServletRequest
+import me.manga.kira.backend.complaint.application.AdminComplaintService
 import me.manga.kira.backend.complaint.application.ComplaintBatchTarget
 import me.manga.kira.backend.complaint.application.ComplaintMutationResult
-import me.manga.kira.backend.complaint.application.ComplaintService
 import me.manga.kira.backend.complaint.domain.ComplaintAdminSearchCriteria
 import me.manga.kira.backend.complaint.domain.ComplaintDomainException
 import me.manga.kira.backend.complaint.domain.ComplaintKind
@@ -31,16 +31,9 @@ import java.util.UUID
 
 @RestController
 @RequestMapping("/api/v1/admin/complaints")
-class AdminComplaintController(
-    private val service: ComplaintService,
-    private val stepUp: AdminStepUpService,
-    private val wire: ComplaintWireSupport,
-) {
+class AdminComplaintController(private val service: AdminComplaintService, private val stepUp: AdminStepUpService, private val wire: ComplaintWireSupport) {
     @PostMapping("/search")
-    fun search(
-        request: HttpServletRequest,
-        @AuthenticationPrincipal admin: AuthenticatedUser,
-    ): ResponseEntity<ByteArray> = handleAdminCall {
+    fun search(request: HttpServletRequest, @AuthenticationPrincipal admin: AuthenticatedUser): ResponseEntity<ByteArray> = handleAdminCall {
         wire.requireContractHeader(request)
         val body = wire.parseStrictObject(request, MAX_SEARCH_OR_BATCH_BYTES)
         wire.requireOnlyKeys(body, SEARCH_KEYS)
@@ -57,14 +50,12 @@ class AdminComplaintController(
     }
 
     @GetMapping("/stats")
-    fun stats(
-        request: HttpServletRequest,
-        @RequestParam(name = "dataScopeId", required = false) rawScopeId: String?,
-    ): ResponseEntity<ByteArray> = handleAdminCall {
-        wire.requireContractHeader(request)
-        val scopeId = ComplaintTextRules.parseScopeId(rawScopeId.orEmpty())
-        wire.jsonResponse(HttpStatus.OK, wire.statsNode(service.adminStats(scopeId)))
-    }
+    fun stats(request: HttpServletRequest, @RequestParam(name = "dataScopeId", required = false) rawScopeId: String?): ResponseEntity<ByteArray> =
+        handleAdminCall {
+            wire.requireContractHeader(request)
+            val scopeId = ComplaintTextRules.parseScopeId(rawScopeId.orEmpty())
+            wire.jsonResponse(HttpStatus.OK, wire.statsNode(service.adminStats(scopeId)))
+        }
 
     @GetMapping("/{id}")
     fun detail(
@@ -257,7 +248,7 @@ class AdminComplaintController(
             )
 
             setOf("type", "subject", "body") -> ParsedContentEdit(
-                type = parseEnum(wire.requiredString(body, "type")),
+                type = parseEnum<ComplaintType>(wire.requiredString(body, "type")),
                 subject = ComplaintTextRules.normalizeSubject(wire.requiredString(body, "subject")),
                 body = ComplaintTextRules.normalizeBody(wire.requiredString(body, "body")),
             )
@@ -271,7 +262,7 @@ class AdminComplaintController(
         val (action, status) = parseBatchAction(body)
         val targetsNode = body.get("targets") as? ArrayNode
             ?: throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
-        if (targetsNode.size() !in 1..ComplaintService.MAX_BATCH_TARGETS) {
+        if (targetsNode.size() !in 1..AdminComplaintService.MAX_BATCH_TARGETS) {
             throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
         }
         val rawTargets = parseRawBatchTargets(targetsNode)
@@ -324,9 +315,8 @@ class AdminComplaintController(
         }
     }
 
-    private inline fun <reified E : Enum<E>> parseEnum(raw: String): E =
-        enumValues<E>().firstOrNull { it.name == raw }
-            ?: throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
+    private inline fun <reified E : Enum<E>> parseEnum(raw: String): E = enumValues<E>().firstOrNull { it.name == raw }
+        ?: throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
 
     private data class ParsedSearch(val criteria: ComplaintAdminSearchCriteria, val cursor: String?)
 

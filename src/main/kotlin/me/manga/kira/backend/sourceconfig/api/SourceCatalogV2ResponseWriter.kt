@@ -11,12 +11,7 @@ import java.nio.charset.StandardCharsets
 /** Writes exact stored v2 bytes with strong ETags and weak If-None-Match comparison. */
 @Component
 class SourceCatalogV2ResponseWriter {
-    fun writeManifest(
-        catalog: PublishedSourceCatalog,
-        ifNoneMatch: String?,
-        response: HttpServletResponse,
-        cacheable: Boolean = true,
-    ) {
+    fun writeManifest(catalog: PublishedSourceCatalog, ifNoneMatch: String?, response: HttpServletResponse, cacheable: Boolean = true) {
         response.setHeader(HttpHeaders.ETAG, quote(catalog.checksum))
         response.setHeader(HttpHeaders.CACHE_CONTROL, if (cacheable) MANIFEST_CACHE_CONTROL else ADMIN_MANIFEST_CACHE_CONTROL)
         response.setHeader(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)

@@ -46,10 +46,7 @@ class AdminDocumentsController(
     }
 
     @GetMapping("/latest/manifest")
-    fun getLatestManifest(
-        @RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?,
-        response: HttpServletResponse,
-    ) {
+    fun getLatestManifest(@RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?, response: HttpServletResponse) {
         val catalog = sourceCatalogQueryService.latestManifest() ?: throw NoPublishedDocumentException()
         sourceCatalogV2ResponseWriter.writeManifest(catalog, ifNoneMatch, response, cacheable = false)
     }

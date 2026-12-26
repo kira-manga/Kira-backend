@@ -56,11 +56,7 @@ class JdbcComplaintRepository(private val jdbc: JdbcTemplate) : ComplaintReposit
         )
     }
 
-    override fun searchAdmin(
-        criteria: ComplaintAdminSearchCriteria,
-        cursorUpdatedAt: Instant?,
-        cursorId: UUID?,
-    ): List<ComplaintRecord> {
+    override fun searchAdmin(criteria: ComplaintAdminSearchCriteria, cursorUpdatedAt: Instant?, cursorId: UUID?): List<ComplaintRecord> {
         val conditions = mutableListOf("data_scope_id = ?")
         val args = mutableListOf<Any>(criteria.dataScopeId)
         if (criteria.text.isNotEmpty()) {
@@ -156,13 +152,7 @@ class JdbcComplaintRepository(private val jdbc: JdbcTemplate) : ComplaintReposit
         limit,
     )
 
-    override fun listByOwner(
-        ownerId: UUID,
-        dataScopeId: UUID,
-        limit: Int,
-        cursorUpdatedAt: Instant?,
-        cursorId: UUID?,
-    ): List<ComplaintRecord> {
+    override fun listByOwner(ownerId: UUID, dataScopeId: UUID, limit: Int, cursorUpdatedAt: Instant?, cursorId: UUID?): List<ComplaintRecord> {
         val args = mutableListOf<Any>(ownerId, dataScopeId)
         val cursorClause = if (cursorUpdatedAt != null && cursorId != null) {
             args += at(cursorUpdatedAt)
@@ -225,15 +215,8 @@ class JdbcComplaintRepository(private val jdbc: JdbcTemplate) : ComplaintReposit
         false
     }
 
-    override fun updateContent(
-        id: UUID,
-        dataScopeId: UUID,
-        expectedVersion: Long,
-        type: ComplaintType,
-        subject: String?,
-        body: String,
-        now: Instant,
-    ): Long? = jdbc.query(
+    override fun updateContent(id: UUID, dataScopeId: UUID, expectedVersion: Long, type: ComplaintType, subject: String?, body: String, now: Instant): Long? =
+        jdbc.query(
         """
         UPDATE complaints
         SET type = ?, subject = ?, body = ?, version = version + 1, updated_at = ?
@@ -250,13 +233,7 @@ class JdbcComplaintRepository(private val jdbc: JdbcTemplate) : ComplaintReposit
         expectedVersion,
     ).singleOrNull()
 
-    override fun updateStatus(
-        id: UUID,
-        dataScopeId: UUID,
-        expectedVersion: Long,
-        status: ComplaintStatus,
-        now: Instant,
-    ): Long? = jdbc.query(
+    override fun updateStatus(id: UUID, dataScopeId: UUID, expectedVersion: Long, status: ComplaintStatus, now: Instant): Long? = jdbc.query(
         """
         UPDATE complaints
         SET status = ?, closure_reason = NULL, closed_at = NULL, closure_provenance = NULL,
@@ -272,14 +249,7 @@ class JdbcComplaintRepository(private val jdbc: JdbcTemplate) : ComplaintReposit
         expectedVersion,
     ).singleOrNull()
 
-    override fun close(
-        id: UUID,
-        dataScopeId: UUID,
-        expectedVersion: Long,
-        reason: String,
-        actorId: UUID,
-        now: Instant,
-    ): Long? = jdbc.query(
+    override fun close(id: UUID, dataScopeId: UUID, expectedVersion: Long, reason: String, actorId: UUID, now: Instant): Long? = jdbc.query(
         """
         UPDATE complaints
         SET status = 'CLOSED', closure_reason = ?, closed_at = ?, closure_provenance = 'ADMIN',

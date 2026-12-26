@@ -107,10 +107,15 @@ object ComplaintTextRules {
             } else if (ch.isLowSurrogate()) {
                 invalid()
             } else {
-                if ((code <= 0x1f || code in 0x7f..0x9f) && code != 0x09 && code != 0x0a) invalid()
+                if (isForbiddenControl(code)) invalid()
                 index++
             }
         }
+    }
+
+    private fun isForbiddenControl(code: Int): Boolean {
+        if (code == 0x09 || code == 0x0a) return false
+        return code <= 0x1f || code in 0x7f..0x9f
     }
 
     private fun isOuterWhitespace(ch: Char): Boolean {

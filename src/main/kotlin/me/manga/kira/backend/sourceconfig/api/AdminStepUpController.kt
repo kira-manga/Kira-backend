@@ -45,9 +45,6 @@ class AdminStepUpController(private val stepUp: AdminStepUpService, private val 
     }
 }
 
-data class AdminStepUpRequest(
-    @field:NotBlank @field:Size(max = 256) val password: String = "",
-    @field:Size(max = 64) val scope: String? = null,
-)
+data class AdminStepUpRequest(@field:NotBlank @field:Size(max = 256) val password: String = "", @field:Size(max = 64) val scope: String? = null)
 
 data class AdminStepUpResponse(val token: String, val expiresAt: Instant, val scope: String)

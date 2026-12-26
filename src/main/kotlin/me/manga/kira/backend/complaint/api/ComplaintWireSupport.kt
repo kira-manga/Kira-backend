@@ -73,8 +73,7 @@ class ComplaintWireSupport(baseMapper: ObjectMapper) {
     @Suppress("SwallowedException")
     fun parseStrictObject(request: HttpServletRequest, maxBytes: Int): ObjectNode {
         val bytes = readBoundedBytes(request, maxBytes)
-        if (bytes.isEmpty()) throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
-        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+        if (bytes.isEmpty() || hasUtf8Bom(bytes)) {
             throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
         }
         val text = try {
@@ -271,10 +270,7 @@ class ComplaintWireSupport(baseMapper: ObjectMapper) {
         return ResponseEntity.status(HttpStatus.NO_CONTENT).headers(headers).build()
     }
 
-    fun problemResponse(
-        ex: ComplaintDomainException,
-        consumedGrantId: UUID? = null,
-    ): ResponseEntity<ByteArray> {
+    fun problemResponse(ex: ComplaintDomainException, consumedGrantId: UUID? = null): ResponseEntity<ByteArray> {
         val includeConsumed = consumedGrantId != null && (ex.code in CONSUMED_RECEIPT_CODES || ex.status.is5xxServerError)
         val headers = baseHeaders(if (includeConsumed) consumedGrantId else null)
         headers.contentType = PROBLEM_UTF8
@@ -304,13 +300,7 @@ class ComplaintWireSupport(baseMapper: ObjectMapper) {
 
     fun readTree(json: String): JsonNode = strictMapper.readTree(json)
 
-    private fun rawJsonResponse(
-        status: Int,
-        json: String,
-        etag: String?,
-        location: String?,
-        consumedGrantId: UUID?,
-    ): ResponseEntity<ByteArray> {
+    private fun rawJsonResponse(status: Int, json: String, etag: String?, location: String?, consumedGrantId: UUID?): ResponseEntity<ByteArray> {
         val headers = baseHeaders(consumedGrantId)
         headers.contentType = JSON_UTF8
         etag?.let { headers.set(HttpHeaders.ETAG, it) }
@@ -334,7 +324,10 @@ class ComplaintWireSupport(baseMapper: ObjectMapper) {
         if (value == null) putNull(field) else put(field, value)
     }
 
+    private fun hasUtf8Bom(bytes: ByteArray): Boolean = bytes.size >= 3 && bytes.copyOfRange(0, 3).contentEquals(UTF8_BOM)
+
     companion object {
+        private val UTF8_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
         const val CONTRACT_HEADER = "X-Kira-Complaint-Contract"
         const val CONTRACT_VERSION = "1"
         const val IDEMPOTENCY_HEADER = "X-Kira-Idempotency-Key"

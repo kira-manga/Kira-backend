@@ -33,13 +33,7 @@ data class ComplaintInstallation(
     val deletedAt: Instant?,
 )
 
-data class ComplaintContent(
-    val type: ComplaintType?,
-    val subject: String?,
-    val body: String?,
-    val noticeKey: String?,
-    val replyToId: UUID?,
-)
+data class ComplaintContent(val type: ComplaintType?, val subject: String?, val body: String?, val noticeKey: String?, val replyToId: UUID?)
 
 data class ComplaintDeviceMetadata(
     val appVersion: String?,
@@ -49,12 +43,7 @@ data class ComplaintDeviceMetadata(
     val deviceModel: String?,
 )
 
-data class ComplaintClosure(
-    val reason: String,
-    val closedAt: Instant,
-    val provenance: ComplaintClosureProvenance,
-    val actorId: UUID,
-)
+data class ComplaintClosure(val reason: String, val closedAt: Instant, val provenance: ComplaintClosureProvenance, val actorId: UUID)
 
 data class ComplaintRecord(
     val id: UUID,
@@ -152,32 +141,11 @@ interface ComplaintRepository {
 
     fun insert(record: ComplaintRecord): Boolean
 
-    fun updateContent(
-        id: UUID,
-        dataScopeId: UUID,
-        expectedVersion: Long,
-        type: ComplaintType,
-        subject: String?,
-        body: String,
-        now: Instant,
-    ): Long?
+    fun updateContent(id: UUID, dataScopeId: UUID, expectedVersion: Long, type: ComplaintType, subject: String?, body: String, now: Instant): Long?
 
-    fun updateStatus(
-        id: UUID,
-        dataScopeId: UUID,
-        expectedVersion: Long,
-        status: ComplaintStatus,
-        now: Instant,
-    ): Long?
+    fun updateStatus(id: UUID, dataScopeId: UUID, expectedVersion: Long, status: ComplaintStatus, now: Instant): Long?
 
-    fun close(
-        id: UUID,
-        dataScopeId: UUID,
-        expectedVersion: Long,
-        reason: String,
-        actorId: UUID,
-        now: Instant,
-    ): Long?
+    fun close(id: UUID, dataScopeId: UUID, expectedVersion: Long, reason: String, actorId: UUID, now: Instant): Long?
 
     fun deleteById(id: UUID, dataScopeId: UUID, expectedVersion: Long): Boolean
 

@@ -98,13 +98,7 @@ object ComplaintFingerprints {
         field(precondition)
     }
 
-    fun adminMutation(
-        operation: String,
-        dataScopeId: UUID,
-        targetIds: List<String>,
-        precondition: String?,
-        payloadParts: List<String?>,
-    ): String = digest {
+    fun adminMutation(operation: String, dataScopeId: UUID, targetIds: List<String>, precondition: String?, payloadParts: List<String?>): String = digest {
         field(PREFIX)
         writeInt(VERSION)
         field("ADMIN")

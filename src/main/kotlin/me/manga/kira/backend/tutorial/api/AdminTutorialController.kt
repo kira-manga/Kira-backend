@@ -90,10 +90,7 @@ class AdminTutorialController(private val tutorials: TutorialService, private va
     fun uploadMedia(@RequestPart("file") file: MultipartFile) = TutorialMediaResponse.of(media.upload(file))
 
     @GetMapping("/tutorial-media")
-    fun media(
-        @RequestParam(defaultValue = "100") limit: Int,
-        @RequestParam(defaultValue = "0") offset: Int,
-    ): List<TutorialMediaResponse> {
+    fun media(@RequestParam(defaultValue = "100") limit: Int, @RequestParam(defaultValue = "0") offset: Int): List<TutorialMediaResponse> {
         if (limit !in 1..TutorialMediaService.MAX_PAGE_LIMIT || offset < 0) {
             throw BadRequestException(
                 "limit must be between 1 and ${TutorialMediaService.MAX_PAGE_LIMIT} and offset must be non-negative.",

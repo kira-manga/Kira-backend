@@ -78,9 +78,8 @@ class InstallationController(
         put("issuedAt", ComplaintTextRules.truncateMicros(session.issuedAt).toString())
     }
 
-    private fun parsePlatform(raw: String): ComplaintPlatform =
-        ComplaintPlatform.entries.firstOrNull { it.name == raw }
-            ?: throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
+    private fun parsePlatform(raw: String): ComplaintPlatform = ComplaintPlatform.entries.firstOrNull { it.name == raw }
+        ?: throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
 
     private fun handle(block: () -> ResponseEntity<ByteArray>): ResponseEntity<ByteArray> = try {
         block()

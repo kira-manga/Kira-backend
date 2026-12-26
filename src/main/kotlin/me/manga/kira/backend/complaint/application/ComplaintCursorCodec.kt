@@ -67,12 +67,7 @@ class ComplaintCursorCodec(
     }
 
     @Suppress("SwallowedException")
-    private fun parsePayload(
-        payloadBytes: ByteArray,
-        expectedScopeId: UUID,
-        expectedActorId: UUID,
-        expectedFilterHash: String,
-    ): DecodedComplaintCursor {
+    private fun parsePayload(payloadBytes: ByteArray, expectedScopeId: UUID, expectedActorId: UUID, expectedFilterHash: String): DecodedComplaintCursor {
         val node = try {
             objectMapper.readTree(payloadBytes)
         } catch (_: java.io.IOException) {
