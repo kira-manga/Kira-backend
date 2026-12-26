@@ -222,6 +222,8 @@ class AuthAttemptCallerTest {
             }
 
             override fun consume(userId: UUID, tokenHash: String, scope: String, usedAt: Instant): Boolean = false
+
+            override fun consumeGrantId(userId: UUID, tokenHash: String, scope: String, usedAt: Instant): UUID? = null
         }
         val throttle = object : AuthThrottle {
             override fun beginLoginAttempt(normalizedEmail: String, clientIp: String): AuthLoginAttempt {

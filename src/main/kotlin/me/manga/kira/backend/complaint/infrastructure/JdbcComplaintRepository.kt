@@ -217,21 +217,21 @@ class JdbcComplaintRepository(private val jdbc: JdbcTemplate) : ComplaintReposit
 
     override fun updateContent(id: UUID, dataScopeId: UUID, expectedVersion: Long, type: ComplaintType, subject: String?, body: String, now: Instant): Long? =
         jdbc.query(
-        """
-        UPDATE complaints
-        SET type = ?, subject = ?, body = ?, version = version + 1, updated_at = ?
-        WHERE id = ? AND data_scope_id = ? AND version = ?
-        RETURNING version
-        """.trimIndent(),
-        { rs, _ -> rs.getLong("version") },
-        type.name,
-        subject,
-        body,
-        at(now),
-        id,
-        dataScopeId,
-        expectedVersion,
-    ).singleOrNull()
+            """
+            UPDATE complaints
+            SET type = ?, subject = ?, body = ?, version = version + 1, updated_at = ?
+            WHERE id = ? AND data_scope_id = ? AND version = ?
+            RETURNING version
+            """.trimIndent(),
+            { rs, _ -> rs.getLong("version") },
+            type.name,
+            subject,
+            body,
+            at(now),
+            id,
+            dataScopeId,
+            expectedVersion,
+        ).singleOrNull()
 
     override fun updateStatus(id: UUID, dataScopeId: UUID, expectedVersion: Long, status: ComplaintStatus, now: Instant): Long? = jdbc.query(
         """
