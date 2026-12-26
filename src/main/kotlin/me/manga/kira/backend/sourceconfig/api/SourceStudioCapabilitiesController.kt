@@ -28,7 +28,7 @@ class SourceStudioCapabilitiesController {
         imageStrategies = ServerStrategyCatalog.IMAGE_STRATEGIES.sorted(),
         paginationStrategies = ServerStrategyCatalog.PAGINATION_TYPES.sorted(),
         endpointMethods = listOf("get", "post-form", "post-json"),
-        endpointFormats = listOf("html", "json", "script-json"),
+        endpointFormats = listOf("html", "json", "script-json", "dilar-ecies-v16"),
         editorDraftMaxBytes = SourceEditorDraftService.MAX_DRAFT_BYTES,
         optimisticLocking = "strong-etag-if-match",
         publicEnginePolicy = "generic-only",

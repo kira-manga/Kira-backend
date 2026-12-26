@@ -456,6 +456,32 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations: {summary: "Authentication throttling is elevated"}
 
+  - name: auth_throttle_unavailable_fires_on_unavailable_outcome
+    input_series:
+      - series: 'kira_auth_throttle_events_total{job="kira-backend",outcome="unavailable"}'
+        values: '0 1 1 1'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: KiraAuthThrottleUnavailable, exp_alerts: []}
+      - eval_time: 2m
+        alertname: KiraAuthThrottleUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Authentication throttling backend is unavailable"}
+
+  - name: auth_throttle_unavailable_ignores_blocked_outcome
+    input_series:
+      - series: 'kira_auth_throttle_events_total{job="kira-backend",outcome="blocked"}'
+        values: '0+1x5'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: KiraAuthThrottleUnavailable, exp_alerts: []}
+
+  - name: auth_throttle_unavailable_silent_when_no_increase
+    input_series:
+      - series: 'kira_auth_throttle_events_total{job="kira-backend",outcome="unavailable"}'
+        values: '0x5'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: KiraAuthThrottleUnavailable, exp_alerts: []}
+
   - name: completion_queue_saturated_fires_after_two_minutes
     input_series:
       - series: 'kira_completion_queue_remaining{job="kira-backend",instance="pod-1"}'

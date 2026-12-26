@@ -1,6 +1,7 @@
 package me.manga.kira.backend.complaint
 
 import me.manga.kira.backend.complaint.api.ComplaintWireSupport
+import me.manga.kira.backend.complaint.application.ComplaintIdempotencyRetentionService
 import me.manga.kira.backend.complaint.domain.ComplaintFingerprints
 import me.manga.kira.backend.complaint.domain.ComplaintType
 import me.manga.kira.backend.security.AdminStepUpService
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.delete
@@ -23,6 +25,9 @@ import java.time.Instant
 import java.util.UUID
 
 class ComplaintApiIT : AbstractAdminSourceIT() {
+    @Autowired
+    private lateinit var idempotencyRetention: ComplaintIdempotencyRetentionService
+
     @Test
     fun `installation bootstrap enrollment session report reply edit and status contract`() {
         val scopeId = bootstrapScopeId()
@@ -250,6 +255,260 @@ class ComplaintApiIT : AbstractAdminSourceIT() {
         verifyAtomicBatchAndDelete(fixture)
     }
 
+    @Test
+    fun `installation secret enforces 72-char ceiling and reply guard rejects reply or closed parents`() {
+        val scopeId = bootstrapScopeId()
+        mockMvc.post("/api/v1/installations") {
+            contentType = MediaType.APPLICATION_JSON
+            content = objectMapper.writeValueAsString(
+                mapOf(
+                    "installationId" to UUID.randomUUID().toString(),
+                    "secret" to "a".repeat(73),
+                    "platform" to "ANDROID",
+                    "expectedDataScopeId" to scopeId,
+                ),
+            )
+        }.andExpect {
+            status { isBadRequest() }
+            jsonPath("$.errors[0].code") { value("VALIDATION_FAILED") }
+        }
+
+        val (_, _, bearer) = enrollAndMintSession(scopeId, secret = "b".repeat(72))
+        val reportId = UUID.randomUUID()
+        mockMvc.post("/api/v1/complaints") {
+            header("Authorization", "Bearer $bearer")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, UUID.randomUUID().toString())
+            contentType = MediaType.APPLICATION_JSON
+            content = reportPayload(reportId)
+        }.andExpect { status { isCreated() } }
+
+        val firstReplyId = UUID.randomUUID()
+        mockMvc.post("/api/v1/complaints/$reportId/replies") {
+            header("Authorization", "Bearer $bearer")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, UUID.randomUUID().toString())
+            contentType = MediaType.APPLICATION_JSON
+            content = replyPayload(firstReplyId, "First reply.")
+        }.andExpect { status { isCreated() } }
+
+        // Replying to a REPLY must be rejected with 409 COMPLAINT_INVALID_TRANSITION.
+        mockMvc.post("/api/v1/complaints/$firstReplyId/replies") {
+            header("Authorization", "Bearer $bearer")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, UUID.randomUUID().toString())
+            contentType = MediaType.APPLICATION_JSON
+            content = replyPayload(UUID.randomUUID(), "Nested reply.")
+        }.andExpect {
+            status { isConflict() }
+            jsonPath("$.errors[0].code") { value("COMPLAINT_INVALID_TRANSITION") }
+        }
+
+        // Close the report as admin, then verify replying to the CLOSED report is rejected.
+        val (closeProof, _) = issueComplaintStepUp()
+        mockMvc.patch("/api/v1/admin/complaints/$reportId/closure?dataScopeId=$scopeId") {
+            header("Authorization", "Bearer $adminToken")
+            header(ComplaintWireSupport.CONTRACT_HEADER, "1")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, UUID.randomUUID().toString())
+            header(HttpHeaders.IF_MATCH, "\"complaint-$reportId-v1\"")
+            header(AdminStepUpService.HEADER, closeProof)
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"reason":"Resolved"}"""
+        }.andExpect { status { isOk() } }
+
+        mockMvc.post("/api/v1/complaints/$reportId/replies") {
+            header("Authorization", "Bearer $bearer")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, UUID.randomUUID().toString())
+            contentType = MediaType.APPLICATION_JSON
+            content = replyPayload(UUID.randomUUID(), "Reply after close.")
+        }.andExpect {
+            status { isConflict() }
+            jsonPath("$.errors[0].code") { value("COMPLAINT_INVALID_TRANSITION") }
+        }
+    }
+
+    @Test
+    fun `expired idempotency keys are ignored replaced atomically and purged by retention cleanup`() {
+        val scopeId = bootstrapScopeId()
+        val scopeUuid = UUID.fromString(scopeId)
+        val (_, _, bearer) = enrollAndMintSession(scopeId)
+        val reusedKey = UUID.randomUUID()
+        val firstReportId = UUID.randomUUID()
+
+        mockMvc.post("/api/v1/complaints") {
+            header("Authorization", "Bearer $bearer")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, reusedKey.toString())
+            contentType = MediaType.APPLICATION_JSON
+            content = reportPayload(firstReportId)
+        }.andExpect { status { isCreated() } }
+
+        jdbcTemplate.update(
+            "UPDATE complaint_idempotency_records SET expires_at = now() - interval '1 minute' WHERE idempotency_key = ?",
+            reusedKey,
+        )
+
+        val firstFingerprint = ComplaintFingerprints.ownerCreate(
+            scopeUuid, firstReportId, ComplaintType.TECHNICAL, "Images fail to load",
+            "Chapter images stay blank on Wi-Fi.", "2.4.1", "15", "Samsung", "Galaxy S24",
+        )
+        mockMvc.post("/api/v1/complaint-operations/status") {
+            header("Authorization", "Bearer $bearer")
+            contentType = MediaType.APPLICATION_JSON
+            content = objectMapper.writeValueAsString(
+                mapOf(
+                    "operation" to "OWNER_CREATE",
+                    "key" to reusedKey.toString(),
+                    "targetIds" to listOf(firstReportId.toString()),
+                    "fingerprint" to firstFingerprint,
+                ),
+            )
+        }.andExpect {
+            status { isNotFound() }
+            jsonPath("$.errors[0].code") { value("OPERATION_NOT_FOUND") }
+        }
+
+        // Reusing the expired key for a new report replaces the expired row atomically.
+        val secondReportId = UUID.randomUUID()
+        mockMvc.post("/api/v1/complaints") {
+            header("Authorization", "Bearer $bearer")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, reusedKey.toString())
+            contentType = MediaType.APPLICATION_JSON
+            content = reportPayload(secondReportId)
+        }.andExpect {
+            status { isCreated() }
+            jsonPath("$.id") { value(secondReportId.toString()) }
+        }
+
+        // Expire the key again and confirm bounded scheduled cleanup deletes it.
+        jdbcTemplate.update(
+            "UPDATE complaint_idempotency_records SET expires_at = now() - interval '1 minute' WHERE idempotency_key = ?",
+            reusedKey,
+        )
+        assertEquals(1, idempotencyRetention.cleanExpired())
+        assertEquals(
+            0L,
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM complaint_idempotency_records WHERE idempotency_key = ?",
+                Long::class.java,
+                reusedKey,
+            ),
+        )
+    }
+
+    @Test
+    fun `updates preserve monotonic updated_at on edit status and close`() {
+        val fixture = seedAdminFixture()
+        val scopeId = fixture.scopeId.toString()
+        val futureUpdatedAt = Instant.now().plusSeconds(3600)
+        jdbcTemplate.update(
+            "UPDATE complaints SET updated_at = ? WHERE id = ?",
+            Timestamp.from(futureUpdatedAt),
+            fixture.report1,
+        )
+        val storedFuture = jdbcTemplate.queryForObject(
+            "SELECT updated_at FROM complaints WHERE id = ?",
+            Timestamp::class.java,
+            fixture.report1,
+        )!!.toInstant()
+
+        val (editProof, _) = issueComplaintStepUp()
+        mockMvc.patch("/api/v1/admin/complaints/${fixture.report1}/content?dataScopeId=$scopeId") {
+            header("Authorization", "Bearer $adminToken")
+            header(ComplaintWireSupport.CONTRACT_HEADER, "1")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, UUID.randomUUID().toString())
+            header(HttpHeaders.IF_MATCH, "\"complaint-${fixture.report1}-v1\"")
+            header(AdminStepUpService.HEADER, editProof)
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"type":"TECHNICAL","subject":"Updated","body":"Updated body"}"""
+        }.andExpect { status { isOk() } }
+        assertEquals(storedFuture, storedUpdatedAt(fixture.report1))
+
+        val (statusProof, _) = issueComplaintStepUp()
+        mockMvc.patch("/api/v1/admin/complaints/${fixture.report1}/status?dataScopeId=$scopeId") {
+            header("Authorization", "Bearer $adminToken")
+            header(ComplaintWireSupport.CONTRACT_HEADER, "1")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, UUID.randomUUID().toString())
+            header(HttpHeaders.IF_MATCH, "\"complaint-${fixture.report1}-v2\"")
+            header(AdminStepUpService.HEADER, statusProof)
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"status":"IN_PROGRESS"}"""
+        }.andExpect { status { isOk() } }
+        assertEquals(storedFuture, storedUpdatedAt(fixture.report1))
+
+        val (closeProof, _) = issueComplaintStepUp()
+        mockMvc.patch("/api/v1/admin/complaints/${fixture.report1}/closure?dataScopeId=$scopeId") {
+            header("Authorization", "Bearer $adminToken")
+            header(ComplaintWireSupport.CONTRACT_HEADER, "1")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, UUID.randomUUID().toString())
+            header(HttpHeaders.IF_MATCH, "\"complaint-${fixture.report1}-v3\"")
+            header(AdminStepUpService.HEADER, closeProof)
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"reason":"Done"}"""
+        }.andExpect { status { isOk() } }
+        assertEquals(storedFuture, storedUpdatedAt(fixture.report1))
+    }
+
+    @Test
+    fun `post-consumption admin moderation errors emit single consumed step-up headers without duplicates`() {
+        val fixture = seedAdminFixture()
+        val scopeId = fixture.scopeId.toString()
+
+        // 1) Post-consumption VALIDATION_FAILED (body-only edit on a REPORT).
+        val (badEditProof, badEditGrant) = issueComplaintStepUp()
+        val validationResp = mockMvc.patch("/api/v1/admin/complaints/${fixture.report1}/content?dataScopeId=$scopeId") {
+            header("Authorization", "Bearer $adminToken")
+            header(ComplaintWireSupport.CONTRACT_HEADER, "1")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, UUID.randomUUID().toString())
+            header(HttpHeaders.IF_MATCH, "\"complaint-${fixture.report1}-v1\"")
+            header(AdminStepUpService.HEADER, badEditProof)
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"body":"Missing subject and type for report"}"""
+        }.andExpect {
+            status { isBadRequest() }
+            jsonPath("$.errors[0].code") { value("VALIDATION_FAILED") }
+        }.andReturn().response
+        assertEquals(listOf("1"), validationResp.getHeaders(ComplaintWireSupport.CONTRACT_HEADER))
+        assertEquals(listOf("true"), validationResp.getHeaders(AdminStepUpService.CONSUMED_HEADER))
+        assertEquals(listOf(badEditGrant), validationResp.getHeaders(AdminStepUpService.CONSUMED_GRANT_ID_HEADER))
+
+        // 2) Success response emits strictly single header values (no duplicates).
+        val sharedKey = UUID.randomUUID()
+        val (editProof, editGrant) = issueComplaintStepUp()
+        val editResp = mockMvc.patch("/api/v1/admin/complaints/${fixture.report1}/content?dataScopeId=$scopeId") {
+            header("Authorization", "Bearer $adminToken")
+            header(ComplaintWireSupport.CONTRACT_HEADER, "1")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, sharedKey.toString())
+            header(HttpHeaders.IF_MATCH, "\"complaint-${fixture.report1}-v1\"")
+            header(AdminStepUpService.HEADER, editProof)
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"type":"TECHNICAL","subject":"Updated","body":"Updated body"}"""
+        }.andExpect { status { isOk() } }.andReturn().response
+        assertEquals(listOf("1"), editResp.getHeaders(ComplaintWireSupport.CONTRACT_HEADER))
+        assertEquals(listOf("true"), editResp.getHeaders(AdminStepUpService.CONSUMED_HEADER))
+        assertEquals(listOf(editGrant), editResp.getHeaders(AdminStepUpService.CONSUMED_GRANT_ID_HEADER))
+
+        // 3) Post-consumption IDEMPOTENCY_KEY_REUSED emits strictly single consumed headers.
+        val (reusedProof, reusedGrant) = issueComplaintStepUp()
+        val reusedResp = mockMvc.patch("/api/v1/admin/complaints/${fixture.report1}/status?dataScopeId=$scopeId") {
+            header("Authorization", "Bearer $adminToken")
+            header(ComplaintWireSupport.CONTRACT_HEADER, "1")
+            header(ComplaintWireSupport.IDEMPOTENCY_HEADER, sharedKey.toString())
+            header(HttpHeaders.IF_MATCH, "\"complaint-${fixture.report1}-v2\"")
+            header(AdminStepUpService.HEADER, reusedProof)
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"status":"IN_PROGRESS"}"""
+        }.andExpect {
+            status { isConflict() }
+            jsonPath("$.errors[0].code") { value("IDEMPOTENCY_KEY_REUSED") }
+        }.andReturn().response
+        assertEquals(listOf("1"), reusedResp.getHeaders(ComplaintWireSupport.CONTRACT_HEADER))
+        assertEquals(listOf("true"), reusedResp.getHeaders(AdminStepUpService.CONSUMED_HEADER))
+        assertEquals(listOf(reusedGrant), reusedResp.getHeaders(AdminStepUpService.CONSUMED_GRANT_ID_HEADER))
+    }
+
+    private fun storedUpdatedAt(id: UUID): Instant = jdbcTemplate.queryForObject(
+        "SELECT updated_at FROM complaints WHERE id = ?",
+        Timestamp::class.java,
+        id,
+    )!!.toInstant()
+
     private fun verifyAtomicBatchAndDelete(fixture: AdminFixture) {
         val scopeId = fixture.scopeId.toString()
         val (badBatchProof, _) = issueComplaintStepUp()
@@ -310,9 +569,8 @@ class ComplaintApiIT : AbstractAdminSourceIT() {
         return objectMapper.readTree(response.contentAsString).get("dataScopeId").asText()
     }
 
-    private fun enrollAndMintSession(scopeId: String): Triple<UUID, String, String> {
+    private fun enrollAndMintSession(scopeId: String, secret: String = "s".repeat(48)): Triple<UUID, String, String> {
         val installationId = UUID.randomUUID()
-        val secret = "s".repeat(48)
         mockMvc.post("/api/v1/installations") {
             contentType = MediaType.APPLICATION_JSON
             content = objectMapper.writeValueAsString(

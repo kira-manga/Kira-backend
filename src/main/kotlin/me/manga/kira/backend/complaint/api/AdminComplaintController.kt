@@ -3,6 +3,7 @@ package me.manga.kira.backend.complaint.api
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletResponse
 import me.manga.kira.backend.complaint.application.AdminComplaintService
 import me.manga.kira.backend.complaint.application.ComplaintBatchTarget
 import me.manga.kira.backend.complaint.application.ComplaintMutationResult
@@ -74,38 +75,38 @@ class AdminComplaintController(private val service: AdminComplaintService, priva
     @PatchMapping("/{id}/content")
     fun editContent(
         request: HttpServletRequest,
+        response: HttpServletResponse,
         @PathVariable id: String,
         @RequestParam(name = "dataScopeId", required = false) rawScopeId: String?,
         @AuthenticationPrincipal admin: AuthenticatedUser,
-    ): ResponseEntity<ByteArray> = handleAdminMutation(request, admin) {
+    ): ResponseEntity<ByteArray> = handleAdminMutation(request, response) {
         val complaintId = ComplaintTextRules.parseCanonicalUuid(id)
         val scopeId = ComplaintTextRules.parseScopeId(rawScopeId.orEmpty())
         val idempotencyKey = wire.requireIdempotencyKey(request)
         val expectedVersion = wire.requireIfMatchVersion(request, complaintId)
         val body = wire.parseStrictObject(request, MAX_SINGLE_MUTATION_BYTES)
         val parsed = parseContentEditBody(body)
-        val grantId = consumeModerationStepUp(request, admin)
-        grantId to {
-            service.adminEditContent(
-                adminId = admin.id,
-                id = complaintId,
-                dataScopeId = scopeId,
-                idempotencyKey = idempotencyKey,
-                expectedVersion = expectedVersion,
-                type = parsed.type,
-                subject = parsed.subject,
-                body = parsed.body,
-            )
-        }
+        consumeModerationStepUp(request, response, admin)
+        service.adminEditContent(
+            adminId = admin.id,
+            id = complaintId,
+            dataScopeId = scopeId,
+            idempotencyKey = idempotencyKey,
+            expectedVersion = expectedVersion,
+            type = parsed.type,
+            subject = parsed.subject,
+            body = parsed.body,
+        )
     }
 
     @PatchMapping("/{id}/status")
     fun changeStatus(
         request: HttpServletRequest,
+        response: HttpServletResponse,
         @PathVariable id: String,
         @RequestParam(name = "dataScopeId", required = false) rawScopeId: String?,
         @AuthenticationPrincipal admin: AuthenticatedUser,
-    ): ResponseEntity<ByteArray> = handleAdminMutation(request, admin) {
+    ): ResponseEntity<ByteArray> = handleAdminMutation(request, response) {
         val complaintId = ComplaintTextRules.parseCanonicalUuid(id)
         val scopeId = ComplaintTextRules.parseScopeId(rawScopeId.orEmpty())
         val idempotencyKey = wire.requireIdempotencyKey(request)
@@ -116,19 +117,18 @@ class AdminComplaintController(private val service: AdminComplaintService, priva
         if (status !in ComplaintTextRules.ADMIN_MUTABLE_STATUSES) {
             throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
         }
-        val grantId = consumeModerationStepUp(request, admin)
-        grantId to {
-            service.adminChangeStatus(admin.id, complaintId, scopeId, idempotencyKey, expectedVersion, status)
-        }
+        consumeModerationStepUp(request, response, admin)
+        service.adminChangeStatus(admin.id, complaintId, scopeId, idempotencyKey, expectedVersion, status)
     }
 
     @PatchMapping("/{id}/closure")
     fun close(
         request: HttpServletRequest,
+        response: HttpServletResponse,
         @PathVariable id: String,
         @RequestParam(name = "dataScopeId", required = false) rawScopeId: String?,
         @AuthenticationPrincipal admin: AuthenticatedUser,
-    ): ResponseEntity<ByteArray> = handleAdminMutation(request, admin) {
+    ): ResponseEntity<ByteArray> = handleAdminMutation(request, response) {
         val complaintId = ComplaintTextRules.parseCanonicalUuid(id)
         val scopeId = ComplaintTextRules.parseScopeId(rawScopeId.orEmpty())
         val idempotencyKey = wire.requireIdempotencyKey(request)
@@ -136,37 +136,35 @@ class AdminComplaintController(private val service: AdminComplaintService, priva
         val body = wire.parseStrictObject(request, MAX_SINGLE_MUTATION_BYTES)
         wire.requireOnlyKeys(body, setOf("reason"))
         val reason = ComplaintTextRules.normalizeClosureReason(wire.requiredString(body, "reason"))
-        val grantId = consumeModerationStepUp(request, admin)
-        grantId to {
-            service.adminClose(admin.id, complaintId, scopeId, idempotencyKey, expectedVersion, reason)
-        }
+        consumeModerationStepUp(request, response, admin)
+        service.adminClose(admin.id, complaintId, scopeId, idempotencyKey, expectedVersion, reason)
     }
 
     @DeleteMapping("/{id}")
     fun delete(
         request: HttpServletRequest,
+        response: HttpServletResponse,
         @PathVariable id: String,
         @RequestParam(name = "dataScopeId", required = false) rawScopeId: String?,
         @AuthenticationPrincipal admin: AuthenticatedUser,
-    ): ResponseEntity<ByteArray> = handleAdminMutation(request, admin) {
+    ): ResponseEntity<ByteArray> = handleAdminMutation(request, response) {
         val complaintId = ComplaintTextRules.parseCanonicalUuid(id)
         val scopeId = ComplaintTextRules.parseScopeId(rawScopeId.orEmpty())
         val idempotencyKey = wire.requireIdempotencyKey(request)
         val expectedVersion = wire.requireIfMatchVersion(request, complaintId)
         val rawBody = wire.readBoundedBytes(request, 0)
         if (rawBody.isNotEmpty()) throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
-        val grantId = consumeModerationStepUp(request, admin)
-        grantId to {
-            service.adminDelete(admin.id, complaintId, scopeId, idempotencyKey, expectedVersion)
-        }
+        consumeModerationStepUp(request, response, admin)
+        service.adminDelete(admin.id, complaintId, scopeId, idempotencyKey, expectedVersion)
     }
 
     @PostMapping("/batch")
     fun batch(
         request: HttpServletRequest,
+        response: HttpServletResponse,
         @RequestParam(name = "dataScopeId", required = false) rawScopeId: String?,
         @AuthenticationPrincipal admin: AuthenticatedUser,
-    ): ResponseEntity<ByteArray> = handleAdminMutation(request, admin) {
+    ): ResponseEntity<ByteArray> = handleAdminMutation(request, response) {
         if (request.getHeaders(HttpHeaders.IF_MATCH).hasMoreElements()) {
             throw ComplaintDomainException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED")
         }
@@ -174,13 +172,11 @@ class AdminComplaintController(private val service: AdminComplaintService, priva
         val idempotencyKey = wire.requireIdempotencyKey(request)
         val body = wire.parseStrictObject(request, MAX_SEARCH_OR_BATCH_BYTES)
         val parsed = parseBatchRequest(body)
-        val grantId = consumeModerationStepUp(request, admin)
-        grantId to {
-            if (parsed.action == "STATUS") {
-                service.adminBatchStatus(admin.id, scopeId, idempotencyKey, requireNotNull(parsed.status), parsed.targets)
-            } else {
-                service.adminBatchDelete(admin.id, scopeId, idempotencyKey, parsed.targets)
-            }
+        consumeModerationStepUp(request, response, admin)
+        if (parsed.action == "STATUS") {
+            service.adminBatchStatus(admin.id, scopeId, idempotencyKey, requireNotNull(parsed.status), parsed.targets)
+        } else {
+            service.adminBatchDelete(admin.id, scopeId, idempotencyKey, parsed.targets)
         }
     }
 
@@ -192,23 +188,30 @@ class AdminComplaintController(private val service: AdminComplaintService, priva
 
     private fun handleAdminMutation(
         request: HttpServletRequest,
-        @Suppress("UNUSED_PARAMETER") admin: AuthenticatedUser,
-        prepare: () -> Pair<UUID, () -> ComplaintMutationResult>,
-    ): ResponseEntity<ByteArray> {
-        var consumedGrantId: UUID? = null
-        return try {
-            wire.requireContractHeader(request)
-            val (grantId, execute) = prepare()
-            consumedGrantId = grantId
-            wire.mutationResponse(execute(), consumedGrantId = grantId)
-        } catch (ex: ComplaintDomainException) {
-            wire.problemResponse(ex, consumedGrantId = consumedGrantId)
-        }
+        response: HttpServletResponse,
+        execute: () -> ComplaintMutationResult,
+    ): ResponseEntity<ByteArray> = try {
+        wire.requireContractHeader(request)
+        val result = execute()
+        wire.mutationResponse(
+            result,
+            includeContractHeader = !response.containsHeader(ComplaintWireSupport.CONTRACT_HEADER),
+        )
+    } catch (ex: ComplaintDomainException) {
+        wire.problemResponse(
+            ex,
+            includeContractHeader = !response.containsHeader(ComplaintWireSupport.CONTRACT_HEADER),
+        )
     }
 
-    private fun consumeModerationStepUp(request: HttpServletRequest, admin: AuthenticatedUser): UUID =
-        stepUp.consumeComplaintModerationMutation(admin.id, wire.singleHeader(request, AdminStepUpService.HEADER))
+    private fun consumeModerationStepUp(request: HttpServletRequest, response: HttpServletResponse, admin: AuthenticatedUser): UUID {
+        val grantId = stepUp.consumeComplaintModerationMutation(admin.id, wire.singleHeader(request, AdminStepUpService.HEADER))
             ?: throw ComplaintDomainException(HttpStatus.UNAUTHORIZED, "ADMIN_STEP_UP_REQUIRED")
+        response.setHeader(ComplaintWireSupport.CONTRACT_HEADER, ComplaintWireSupport.CONTRACT_VERSION)
+        response.setHeader(AdminStepUpService.CONSUMED_HEADER, "true")
+        response.setHeader(AdminStepUpService.CONSUMED_GRANT_ID_HEADER, grantId.toString())
+        return grantId
+    }
 
     private fun parseSearchRequest(body: ObjectNode): ParsedSearch {
         val scopeId = ComplaintTextRules.parseScopeId(wire.requiredString(body, "dataScopeId"))

@@ -17,19 +17,21 @@ import java.util.UUID
 
 @Repository
 class JdbcComplaintIdempotencyRepository(private val jdbc: JdbcTemplate) : ComplaintIdempotencyRepository {
-    override fun find(actorKind: ComplaintIdempotencyActorKind, actorId: UUID, dataScopeId: UUID, key: UUID): ComplaintIdempotencyRecord? = jdbc.query(
-        """
-        SELECT * FROM complaint_idempotency_records
-        WHERE actor_kind = ? AND actor_id = ? AND data_scope_id = ? AND idempotency_key = ?
-        """.trimIndent(),
-        MAPPER,
-        actorKind.name,
-        actorId,
-        dataScopeId,
-        key,
-    ).firstOrNull()
+    override fun find(actorKind: ComplaintIdempotencyActorKind, actorId: UUID, dataScopeId: UUID, key: UUID, now: Instant): ComplaintIdempotencyRecord? =
+        jdbc.query(
+            """
+            SELECT * FROM complaint_idempotency_records
+            WHERE actor_kind = ? AND actor_id = ? AND data_scope_id = ? AND idempotency_key = ? AND expires_at > ?
+            """.trimIndent(),
+            MAPPER,
+            actorKind.name,
+            actorId,
+            dataScopeId,
+            key,
+            at(now),
+        ).firstOrNull()
 
-    override fun insert(record: ComplaintIdempotencyRecord): Boolean = try {
+    override fun insert(record: ComplaintIdempotencyRecord, now: Instant): Boolean = try {
         jdbc.update(
             """
             INSERT INTO complaint_idempotency_records (
@@ -37,6 +39,19 @@ class JdbcComplaintIdempotencyRepository(private val jdbc: JdbcTemplate) : Compl
                 target_ids_json, outcome, original_status, problem_code, response_location,
                 response_etag, response_body, created_at, expires_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (actor_kind, actor_id, data_scope_id, idempotency_key) DO UPDATE SET
+                operation = EXCLUDED.operation,
+                fingerprint = EXCLUDED.fingerprint,
+                target_ids_json = EXCLUDED.target_ids_json,
+                outcome = EXCLUDED.outcome,
+                original_status = EXCLUDED.original_status,
+                problem_code = EXCLUDED.problem_code,
+                response_location = EXCLUDED.response_location,
+                response_etag = EXCLUDED.response_etag,
+                response_body = EXCLUDED.response_body,
+                created_at = EXCLUDED.created_at,
+                expires_at = EXCLUDED.expires_at
+            WHERE complaint_idempotency_records.expires_at <= ?
             """.trimIndent(),
             record.actorKind.name,
             record.actorId,
@@ -53,6 +68,7 @@ class JdbcComplaintIdempotencyRepository(private val jdbc: JdbcTemplate) : Compl
             record.result.responseBody,
             at(record.createdAt),
             at(record.expiresAt),
+            at(now),
         ) == 1
     } catch (_: DataIntegrityViolationException) {
         false
@@ -65,10 +81,23 @@ class JdbcComplaintIdempotencyRepository(private val jdbc: JdbcTemplate) : Compl
         dataScopeId,
     )
 
-    override fun deleteExpired(now: Instant): Int = jdbc.update(
-        "DELETE FROM complaint_idempotency_records WHERE expires_at <= ?",
-        at(now),
-    )
+    override fun deleteExpired(now: Instant, batchSize: Int): Int {
+        if (batchSize <= 0) return 0
+        return jdbc.update(
+            """
+            DELETE FROM complaint_idempotency_records
+            WHERE ctid IN (
+                SELECT ctid FROM complaint_idempotency_records
+                WHERE expires_at <= ?
+                ORDER BY expires_at
+                LIMIT ?
+                FOR UPDATE SKIP LOCKED
+            )
+            """.trimIndent(),
+            at(now),
+            batchSize,
+        )
+    }
 
     private fun at(value: Instant): OffsetDateTime = OffsetDateTime.ofInstant(value, ZoneOffset.UTC)
 

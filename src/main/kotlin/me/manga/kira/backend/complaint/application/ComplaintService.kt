@@ -157,6 +157,9 @@ class ComplaintService(
             val parent = complaints.findByIdInScope(parentId, installation.dataScopeId)
                 ?.takeIf { it.kind == ComplaintKind.NOTICE || it.ownerReference == installation.installationId }
                 ?: fail(HttpStatus.NOT_FOUND, "COMPLAINT_PARENT_NOT_FOUND")
+            if (parent.kind == ComplaintKind.REPLY || parent.status == ComplaintStatus.CLOSED) {
+                fail(HttpStatus.CONFLICT, "COMPLAINT_INVALID_TRANSITION")
+            }
             val now = ComplaintTextRules.truncateMicros(clock.instant())
             val isNoticeParent = parent.kind == ComplaintKind.NOTICE
             val record = ComplaintRecord(
@@ -267,7 +270,8 @@ class ComplaintService(
         targetIds: List<String>,
         fingerprint: String,
     ): ComplaintIdempotencyRecord {
-        val record = idempotency.find(ComplaintIdempotencyActorKind.INSTALLATION, installation.installationId, installation.dataScopeId, key)
+        val now = ComplaintTextRules.truncateMicros(clock.instant())
+        val record = idempotency.find(ComplaintIdempotencyActorKind.INSTALLATION, installation.installationId, installation.dataScopeId, key, now)
             ?: fail(HttpStatus.NOT_FOUND, "OPERATION_NOT_FOUND")
         val targetJson = objectMapper.writeValueAsString(targetIds)
         if (record.operation != operation || record.fingerprint != fingerprint || record.targetIdsJson != targetJson) {
@@ -294,7 +298,7 @@ class ComplaintService(
     }
 
     private fun ensureOwnerActive(installationId: UUID) {
-        val owner = installations.findById(installationId) ?: fail(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED")
+        val owner = installations.findById(installationId, lock = true) ?: fail(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED")
         if (owner.status == InstallationStatus.DELETION_PENDING) fail(HttpStatus.CONFLICT, "COMPLAINT_DELETION_PENDING")
         if (owner.status != InstallationStatus.ACTIVE) fail(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED")
     }

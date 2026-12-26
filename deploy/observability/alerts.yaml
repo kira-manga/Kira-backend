@@ -41,6 +41,13 @@ groups:
         labels: {severity: warning}
         annotations: {summary: "Authentication throttling is elevated"}
 
+      - alert: KiraAuthThrottleUnavailable
+        expr: |
+          sum(increase(kira_auth_throttle_events_total{job="kira-backend",outcome="unavailable"}[15m])) > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "Authentication throttling backend is unavailable"}
+
       - alert: KiraCompletionQueueSaturated
         expr: kira_completion_queue_remaining{job="kira-backend"} == 0
         for: 2m

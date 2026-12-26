@@ -15,6 +15,9 @@ class CredentialVerifier(private val passwordEncoder: PasswordEncoder) {
 
     fun verify(rawPassword: String, candidate: User?): User? {
         val eligible = candidate?.takeIf { it.enabled }
+        if (rawPassword.toByteArray(Charsets.UTF_8).size > PasswordPolicy.MAX_UTF8_BYTES) {
+            return null
+        }
         val matched = passwordEncoder.matches(rawPassword, eligible?.passwordHash ?: decoyHash)
         return if (eligible != null && matched) eligible else null
     }
