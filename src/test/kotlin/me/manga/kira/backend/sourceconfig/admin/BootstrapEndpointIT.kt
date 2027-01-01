@@ -206,7 +206,7 @@ class BootstrapEndpointIT : AbstractAdminSourceIT() {
             receipt.fieldNames().asSequence().toSet(),
         )
         assertEquals("app-bundle-v6-initial-catalog-v1", receipt.path("policyId").asText())
-        assertEquals("48cac1ffb794918f2469c36530b98a71968d2e034170b9c2ab69f5d78c16a4f2", receipt.path("referenceSha256").asText())
+        assertEquals("9c1c710b496db78c7d28a85459c83e984d484dd302085a54f054ce3c29d4b0f6", receipt.path("referenceSha256").asText())
         assertEquals(bootstrapSha256(raw), receipt.path("payloadSha256").asText())
         assertEquals(admin.id.toString(), receipt.path("actorId").asText())
         val revision = receipt.path("documentRevision").asLong()

@@ -19,7 +19,7 @@ interface InitialSourceCatalogPolicy {
 
     companion object {
         const val POLICY_ID = "app-bundle-v6-initial-catalog-v1"
-        const val REFERENCE_SHA256 = "48cac1ffb794918f2469c36530b98a71968d2e034170b9c2ab69f5d78c16a4f2"
+        const val REFERENCE_SHA256 = "9c1c710b496db78c7d28a85459c83e984d484dd302085a54f054ce3c29d4b0f6"
         const val GENERIC_ENGINE = "generic"
 
         val APPROVED_GENERIC_APIS = listOf(

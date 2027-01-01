@@ -561,75 +561,153 @@
     },
     {
       "api": "Lekmanga",
-      "icon": {
-        "resourceKey": "lekmanga"
-      },
-      "language": "(AR)",
-      "displayName": "Lekmanga",
       "baseUrl": "https://mangaleknet.com",
-      "imageBase": "https://mangaleknet.com",
-      "previousHosts": [
-        "mangalik.net",
-        "lek-manga.net"
-      ],
-      "previousImageHosts": [
-        "io.mangalik.net",
-        "io.lek-manga.net"
-      ],
-      "engine": "generic",
-      "usesCapturedHeaders": true,
-      "pagination": {
-        "type": "page-number",
-        "param": "page",
-        "start": 1
-      },
+      "displayName": "Lekmanga",
       "endpoints": {
-        "home": {
-          "url": "{baseUrl}/page/{page}/",
+        "details": {
           "format": "html",
-          "listSelector": ".page-item-detail.manga"
+          "url": "{itemUrl}"
         },
         "featured": {
-          "url": "{baseUrl}/manga/page/{page}/?m_orderby=views",
-          "format": "html",
-          "listSelector": ".page-item-detail.manga"
-        },
-        "search": {
-          "url": "{baseUrl}/wp-admin/admin-ajax.php",
-          "method": "post-form",
           "format": "html",
           "listSelector": ".page-item-detail.manga",
+          "url": "{baseUrl}/manga/page/{page}/?m_orderby=views"
+        },
+        "home": {
+          "format": "html",
+          "listSelector": ".page-item-detail.manga",
+          "url": "{baseUrl}/page/{page}/"
+        },
+        "pages": {
+          "format": "html",
+          "listSelector": "div.reading-content img.wp-manga-chapter-img",
+          "url": "{chapterUrl}"
+        },
+        "search": {
           "formBody": {
             "action": "madara_load_more",
             "page": "0",
             "template": "madara-core/content/content-archive",
-            "vars[s]": "{query}",
-            "vars[posts_per_page]": "25",
             "vars[orderby]": "meta_value_num",
             "vars[paged]": "1",
+            "vars[posts_per_page]": "25",
+            "vars[s]": "{query}",
             "vars[sidebar]": "right"
-          }
-        },
-        "details": {
-          "url": "{itemUrl}",
-          "format": "html"
-        },
-        "pages": {
-          "url": "{chapterUrl}",
+          },
           "format": "html",
-          "listSelector": "div.reading-content img.wp-manga-chapter-img"
+          "listSelector": ".page-item-detail.manga",
+          "method": "post-form",
+          "url": "{baseUrl}/wp-admin/admin-ajax.php"
+        }
+      },
+      "engine": "generic",
+      "fields": {
+        "chapter.name": {
+          "attr": "text",
+          "selector": "a",
+          "transform": [
+            {
+              "fn": "trim"
+            }
+          ]
+        },
+        "chapter.number": {
+          "attr": "text",
+          "selector": "a",
+          "transform": [
+            {
+              "fn": "trim"
+            },
+            {
+              "args": {
+                "value": "Chapter "
+              },
+              "fn": "prepend"
+            }
+          ]
+        },
+        "chapter.url": {
+          "attr": "abs:href",
+          "selector": "a"
+        },
+        "detail.author": {
+          "attr": "text",
+          "selector": "div.author-content"
+        },
+        "detail.chapters": {
+          "listSelector": "ul.main.version-chap li.wp-manga-chapter"
+        },
+        "detail.cover": {
+          "attr": "abs:src",
+          "selector": "div.summary_image img"
+        },
+        "detail.description": {
+          "attr": "text",
+          "selector": "div.summary__content",
+          "transform": [
+            {
+              "fn": "trim"
+            }
+          ]
+        },
+        "detail.genres": {
+          "listSelector": "div.genres-content a"
+        },
+        "detail.rating": {
+          "attr": "text",
+          "selector": "span#averagerate",
+          "transform": [
+            {
+              "args": {
+                "value": "0"
+              },
+              "fn": "default"
+            }
+          ]
+        },
+        "detail.status": {
+          "attr": "text",
+          "selector": "div.summary-heading:contains(الحالة) + div.summary-content"
+        },
+        "detail.title": {
+          "attr": "text",
+          "selector": "div.post-title h1"
+        },
+        "item.cover": {
+          "attr": "abs:src",
+          "selector": ".item-thumb img"
+        },
+        "item.rating": {
+          "attr": "text",
+          "selector": ".post-total-rating .score"
+        },
+        "item.recentChapters": {
+          "listSelector": ".list-chapter .chapter-item"
+        },
+        "item.title": {
+          "attr": "text",
+          "selector": ".post-title a"
+        },
+        "item.url": {
+          "attr": "abs:href",
+          "selector": ".post-title a"
+        },
+        "page.image": {
+          "attr": "abs:src",
+          "lazyAttrChain": [
+            "abs:data-src"
+          ],
+          "transform": [
+            {
+              "fn": "trim"
+            }
+          ]
         }
       },
       "filters": [
         {
           "id": "genres",
           "label": "التصنيفات",
-          "type": "multiselect",
-          "request": {
-            "target": "form",
-            "param": "vars[wp-manga-genre]",
-            "encode": "csv"
-          },
           "options": [
             {
               "value": "fantasy"
@@ -1171,258 +1249,216 @@
             {
               "value": "ويب تون"
             }
-          ]
+          ],
+          "request": {
+            "encode": "csv",
+            "param": "vars[wp-manga-genre]",
+            "target": "form"
+          },
+          "type": "multiselect"
         },
         {
           "id": "sort",
           "label": "ترتيب حسب",
-          "type": "select",
-          "request": {
-            "target": "form",
-            "param": "vars[meta_key]"
-          },
           "options": [
             {
-              "value": "_latest_update",
-              "label": "الاحدث"
+              "label": "الاحدث",
+              "value": "_latest_update"
             },
             {
-              "value": "_wp_manga_views",
-              "label": "شائع"
+              "label": "شائع",
+              "value": "_wp_manga_views"
             }
-          ]
+          ],
+          "request": {
+            "param": "vars[meta_key]",
+            "target": "form"
+          },
+          "type": "select"
         }
       ],
-      "fields": {
-        "item.title": {
-          "selector": ".post-title a",
-          "attr": "text"
-        },
-        "item.url": {
-          "selector": ".post-title a",
-          "attr": "abs:href"
-        },
-        "item.cover": {
-          "selector": ".item-thumb img",
-          "attr": "abs:src"
-        },
-        "item.rating": {
-          "selector": ".post-total-rating .score",
-          "attr": "text"
-        },
-        "item.recentChapters": {
-          "listSelector": ".list-chapter .chapter-item"
-        },
-        "detail.title": {
-          "selector": "div.post-title h1",
-          "attr": "text"
-        },
-        "detail.cover": {
-          "selector": "div.summary_image img",
-          "attr": "src"
-        },
-        "detail.rating": {
-          "selector": "span#averagerate",
-          "attr": "text",
-          "transform": [
-            {
-              "fn": "default",
-              "args": {
-                "value": "0"
-              }
-            }
-          ]
-        },
-        "detail.description": {
-          "selector": "div.summary__content",
-          "attr": "text",
-          "transform": [
-            {
-              "fn": "trim"
-            }
-          ]
-        },
-        "detail.author": {
-          "selector": "div.author-content",
-          "attr": "text"
-        },
-        "detail.status": {
-          "selector": "div.summary-heading:contains(الحالة) + div.summary-content",
-          "attr": "text"
-        },
-        "detail.genres": {
-          "listSelector": "div.genres-content a"
-        },
-        "detail.chapters": {
-          "listSelector": "ul.main.version-chap li.wp-manga-chapter"
-        },
-        "chapter.number": {
-          "selector": "a",
-          "attr": "text",
-          "transform": [
-            {
-              "fn": "trim"
-            },
-            {
-              "fn": "prepend",
-              "args": {
-                "value": "Chapter "
-              }
-            }
-          ]
-        },
-        "chapter.name": {
-          "selector": "a",
-          "attr": "text",
-          "transform": [
-            {
-              "fn": "trim"
-            }
-          ]
-        },
-        "chapter.url": {
-          "selector": "a",
-          "attr": "abs:href"
-        },
-        "page.image": {
-          "selector": "",
-          "attr": "src"
-        }
-      }
+      "icon": {
+        "resourceKey": "lekmanga"
+      },
+      "imageBase": "https://mangaleknet.com",
+      "language": "(AR)",
+      "pagination": {
+        "param": "page",
+        "start": 1,
+        "type": "page-number"
+      },
+      "usesCapturedHeaders": true,
+      "headers": {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+      },
+      "trustedHosts": [
+        "mangalek.mangaleknet.com",
+        "tempsolo.mangalik.net",
+        "leksolo.mangalik.net",
+        "s2solo.mangalik.net",
+        "s3solo.mangalik.net",
+        "s4solo.mangalik.net",
+        "s5solo.mangalik.net",
+        "s6solo.mangalik.net",
+        "s7solo.mangalik.net",
+        "s8solo.mangalik.net",
+        "io.mangalik.net",
+        "mangalik.net",
+        "lek-manga.net"
+      ]
     },
     {
       "api": "Team X",
+      "baseUrl": "https://fareeqx.com",
+      "displayName": "Team X",
+      "endpoints": {
+        "chapters": {
+          "format": "html",
+          "lastPageLocator": "ul.pagination li.page-item a.page-link",
+          "listSelector": "div.chapter-card",
+          "pageParam": "page",
+          "url": "{itemUrl}?page={page}"
+        },
+        "details": {
+          "format": "html",
+          "url": "{itemUrl}"
+        },
+        "featured": {
+          "format": "html",
+          "listSelector": "div.swiper-slide:has(.entry-title a)",
+          "url": "{baseUrl}/"
+        },
+        "home": {
+          "format": "html",
+          "listSelector": "div.post-body .box",
+          "url": "{baseUrl}/?page={page}"
+        },
+        "pages": {
+          "format": "html",
+          "listSelector": "div.image_list img",
+          "url": "{chapterUrl}"
+        },
+        "search": {
+          "format": "html",
+          "listSelector": "a.items-center",
+          "url": "{baseUrl}/ajax/search?keyword={queryEncoded}"
+        }
+      },
+      "engine": "generic",
+      "fields": {
+        "chapter.date": {
+          "attr": "data-date",
+          "dateStrategy": "epoch-seconds",
+          "selector": ""
+        },
+        "chapter.name": {
+          "attr": "text",
+          "selector": "div.chapter-title"
+        },
+        "chapter.number": {
+          "attr": "data-number",
+          "selector": ""
+        },
+        "chapter.url": {
+          "attr": "href",
+          "selector": "a.chapter-link"
+        },
+        "detail.cover": {
+          "attr": "abs:src",
+          "selector": "div.text-right img.shadow-sm"
+        },
+        "detail.description": {
+          "attr": "text",
+          "selector": "div.review-content p"
+        },
+        "detail.genres": {
+          "listSelector": "div.review-author-info a.subtitle"
+        },
+        "detail.rating": {
+          "attr": "text",
+          "selector": "div#average_rating"
+        },
+        "detail.title": {
+          "attr": "text",
+          "selector": "div.author-info-title h1"
+        },
+        "featured.item.cover": {
+          "attr": "abs:src",
+          "selector": ".entry-image img"
+        },
+        "featured.item.title": {
+          "attr": "text",
+          "selector": ".entry-title a"
+        },
+        "featured.item.url": {
+          "attr": "abs:href",
+          "selector": ".entry-title a"
+        },
+        "item.cover": {
+          "attr": "src",
+          "fallbackSelectors": [
+            "img"
+          ],
+          "selector": "div.imgu a img"
+        },
+        "item.title": {
+          "attr": "text",
+          "fallbackSelectors": [
+            "h4"
+          ],
+          "selector": "div.info a h3"
+        },
+        "item.url": {
+          "attr": "abs:href",
+          "fallbackSelectors": [
+            "div.info a"
+          ],
+          "transform": [
+            {
+              "args": {
+                "from": "https://olympustaff.com/",
+                "to": "https://fareeqx.com/"
+              },
+              "fn": "replace"
+            },
+            {
+              "args": {
+                "from": "http://olympustaff.com/",
+                "to": "https://fareeqx.com/"
+              },
+              "fn": "replace"
+            }
+          ]
+        },
+        "page.image": {
+          "attr": "abs:src",
+          "lazyAttrChain": [
+            "abs:data-src"
+          ],
+          "selector": ""
+        }
+      },
       "icon": {
         "resourceKey": "team_x"
       },
-      "language": "(AR)",
-      "displayName": "Team X",
-      "baseUrl": "https://fareeqx.com",
       "imageBase": "https://fareeqx.com",
+      "language": "(AR)",
+      "pagination": {
+        "param": "page",
+        "start": 1,
+        "type": "page-number"
+      },
       "previousHosts": [
         "olympustaff.com"
       ],
       "previousImageHosts": [
         "olympustaff.com"
       ],
-      "engine": "generic",
       "usesCapturedHeaders": true,
-      "pagination": {
-        "type": "page-number",
-        "param": "page",
-        "start": 1
-      },
-      "endpoints": {
-        "home": {
-          "url": "{baseUrl}/?page={page}",
-          "format": "html",
-          "listSelector": "div.post-body .box"
-        },
-        "featured": {
-          "url": "{baseUrl}/",
-          "format": "html",
-          "listSelector": "div.swiper-slide:has(.entry-title a)"
-        },
-        "search": {
-          "url": "{baseUrl}/ajax/search?keyword={queryEncoded}",
-          "format": "html",
-          "listSelector": "a.items-center"
-        },
-        "details": {
-          "url": "{itemUrl}",
-          "format": "html"
-        },
-        "chapters": {
-          "url": "{itemUrl}?page={page}",
-          "format": "html",
-          "listSelector": "div.chapter-card",
-          "pageParam": "page",
-          "lastPageLocator": "ul.pagination li.page-item a.page-link"
-        },
-        "pages": {
-          "url": "{chapterUrl}",
-          "format": "html",
-          "listSelector": "div.image_list img"
-        }
-      },
-      "fields": {
-        "item.title": {
-          "selector": "div.info a h3",
-          "attr": "text",
-          "fallbackSelectors": [
-            "h4"
-          ]
-        },
-        "item.url": {
-          "selector": "",
-          "attr": "abs:href",
-          "fallbackSelectors": [
-            "div.info a"
-          ]
-        },
-        "item.cover": {
-          "selector": "div.imgu a img",
-          "attr": "src",
-          "fallbackSelectors": [
-            "img"
-          ]
-        },
-        "featured.item.title": {
-          "selector": ".entry-title a",
-          "attr": "text"
-        },
-        "featured.item.url": {
-          "selector": ".entry-title a",
-          "attr": "abs:href"
-        },
-        "featured.item.cover": {
-          "selector": ".entry-image img",
-          "attr": "abs:src"
-        },
-        "detail.title": {
-          "selector": "div.author-info-title h1",
-          "attr": "text"
-        },
-        "detail.cover": {
-          "selector": "div.text-right img.shadow-sm",
-          "attr": "abs:src"
-        },
-        "detail.rating": {
-          "selector": "div#average_rating",
-          "attr": "text"
-        },
-        "detail.description": {
-          "selector": "div.review-content p",
-          "attr": "text"
-        },
-        "detail.genres": {
-          "listSelector": "div.review-author-info a.subtitle"
-        },
-        "chapter.number": {
-          "selector": "",
-          "attr": "data-number"
-        },
-        "chapter.name": {
-          "selector": "div.chapter-title",
-          "attr": "text"
-        },
-        "chapter.url": {
-          "selector": "a.chapter-link",
-          "attr": "href"
-        },
-        "chapter.date": {
-          "selector": "",
-          "attr": "data-date",
-          "dateStrategy": "epoch-seconds"
-        },
-        "page.image": {
-          "selector": "",
-          "attr": "abs:src",
-          "lazyAttrChain": [
-            "abs:data-src"
-          ]
-        }
-      }
+      "trustedHosts": [
+        "cdn.fareeqx.com",
+        "olympustaff.com"
+      ]
     },
     {
       "api": "DilarV2",

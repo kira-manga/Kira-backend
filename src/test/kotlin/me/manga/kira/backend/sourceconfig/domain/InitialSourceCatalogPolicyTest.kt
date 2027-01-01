@@ -40,7 +40,7 @@ class InitialSourceCatalogPolicyTest {
     @Test
     fun `main reference has the independently approved bytes identity and raw ordered models`() {
         val bytes = referenceBytes()
-        assertEquals(30_974, bytes.size)
+        assertEquals(31_587, bytes.size)
         assertEquals(REFERENCE_SHA256, Sha256.hex(bytes))
         assertEquals(REFERENCE_SHA256, InitialSourceCatalogPolicy.REFERENCE_SHA256)
         assertEquals("app-bundle-v6-initial-catalog-v1", InitialSourceCatalogPolicy.POLICY_ID)
@@ -533,7 +533,7 @@ class InitialSourceCatalogPolicyTest {
 
     private companion object {
         const val REFERENCE_PATH = "/source-config/bootstrap/app-bundle-v6-generic.json"
-        const val REFERENCE_SHA256 = "48cac1ffb794918f2469c36530b98a71968d2e034170b9c2ab69f5d78c16a4f2"
+        const val REFERENCE_SHA256 = "9c1c710b496db78c7d28a85459c83e984d484dd302085a54f054ce3c29d4b0f6"
         val NOW: Instant = Instant.parse("2026-09-12T00:00:00Z")
     }
 }

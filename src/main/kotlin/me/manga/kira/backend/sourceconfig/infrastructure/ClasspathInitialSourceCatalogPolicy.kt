@@ -22,9 +22,8 @@ import java.io.IOException
 
 /**
  * The only reference is this backend's hash-pinned main resource, not a sibling checkout or fixture.
- * Its source is App2af1178734ae8d6bac35f588332aa30704a1d84d's BundledSourcesConfig.kt, unchanged at
- * App4b4f9539bce70e7179385ce61ab035282bc5ac75; source SHA-256:
- * 0fe78aa3f6107a9eeb8f1a43df21df5848f707a91fb469d2dd700ddaebdbc688.
+ * Synced with live catalogRevision 168 (Lekmanga rev 7 + Team X rev 4); reference SHA-256:
+ * 9c1c710b496db78c7d28a85459c83e984d484dd302085a54f054ce3c29d4b0f6.
  * The ordered12 projection is source-data provenance, not released-binary attestation or kcj-1.
  * No reference read or parse occurs during bean construction: old receipt replay must survive a
  * missing, unsupported or changed current reference. The transactional caller owns the PENDING gate.
@@ -136,7 +135,7 @@ class ClasspathInitialSourceCatalogPolicy internal constructor(private val readR
 
     private companion object {
         const val REFERENCE_PATH = "/source-config/bootstrap/app-bundle-v6-generic.json"
-        const val REFERENCE_BYTES = 30_974
+        const val REFERENCE_BYTES = 31_587
         const val REFERENCE_REVISION = 6L
         const val SCHEMA_VERSION = 1
         const val INVALID_REFERENCE = "Initial source catalog reference is unavailable or invalid"
