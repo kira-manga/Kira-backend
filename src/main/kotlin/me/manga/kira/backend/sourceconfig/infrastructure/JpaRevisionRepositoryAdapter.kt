@@ -77,12 +77,18 @@ class JpaRevisionRepositoryAdapter(private val jpa: SpringDataRevisionRepository
     override fun findHighestPublishedCompatibleRevision(sourceConfigId: UUID, maxEngineVersion: Int): SourceRevision? = jdbcTemplate
         .query(
             """
-            SELECT id, source_config_id, revision_number, config_canonical_json, checksum, canon_version,
-                   status, created_by, notes, created_at, published_at, min_engine_version,
-                   required_capabilities::text AS required_capabilities, source_signature, source_signing_key_id
-            FROM source_config_revisions
-            WHERE source_config_id = ? AND published_at IS NOT NULL AND min_engine_version <= ?
-            ORDER BY revision_number DESC
+            SELECT r.id, r.source_config_id, r.revision_number, r.config_canonical_json, r.checksum, r.canon_version,
+                   r.status, r.created_by, r.notes, r.created_at, r.published_at, r.min_engine_version,
+                   r.required_capabilities::text AS required_capabilities, r.source_signature, r.source_signing_key_id
+            FROM source_config_revisions r
+            WHERE r.source_config_id = ?
+              AND r.published_at IS NOT NULL
+              AND r.min_engine_version <= ?
+              AND EXISTS (
+                  SELECT 1 FROM published_source_catalog_entries e
+                  WHERE e.source_revision_id = r.id AND e.engine = 'generic'
+              )
+            ORDER BY r.revision_number DESC
             LIMIT 1
             """.trimIndent(),
             REVISION_MAPPER,

@@ -63,7 +63,7 @@ class ClientCatalogQueryService(
     fun manifestForClient(appVersions: List<String>?): PublishedSourceCatalog? {
         val routedTier = selection.tierFor(appVersions)
         if (routedTier != null) {
-            return selectedTierManifest(routedTier)
+            return selectedTierManifest(routedTier, appVersions)
         }
         return if (selection.enabled) {
             selectedPair(appVersions).manifest
@@ -74,29 +74,31 @@ class ClientCatalogQueryService(
 
     /** Startup reads every configured pin and the current pointer in one snapshot, then verifies signatures outside DB. */
     fun validateStartup() {
-        if (!selection.enabled) {
-            if (selection.hasTierVersions && tierCatalogs != null) {
-                guarded {
-                    val existingTier1 = readOnlyRepeatableRead { tierCatalogs.findLatestForTier(SourceCapabilityAnalyzer.ENGINE_TIER_1) }
-                    if (existingTier1 != null) {
-                        verifier.verifyTierCatalog(existingTier1, expectedSchemaVersion = DocumentAssemblyService.CATALOG_SCHEMA_VERSION)
-                        putVerifiedTierManifest(existingTier1)
-                    }
+        if (selection.enabled) {
+            guarded {
+                val loaded = readOnlyRepeatableRead {
+                    val pointer = validatedPointer()
+                    val currentPin = selection.pins.firstOrNull { it.revision == pointer }
+                    val targets = listOf(pointer to currentPin) +
+                        selection.pins.filter { it.revision != pointer }.map { it.revision to it }
+                    targets.map { (revision, pin) -> LoadedCatalogPair(loadPair(revision), revision, pin) }
+                }
+                loaded.forEach {
+                    verifier.verify(it.pair, it.revision, it.pin)
+                    putVerifiedPair(it.pair)
                 }
             }
-            return
         }
+        verifyExistingTierCatalogOnStartup()
+    }
+
+    private fun verifyExistingTierCatalogOnStartup() {
+        if (!selection.hasTierVersions || tierCatalogs == null) return
         guarded {
-            val loaded = readOnlyRepeatableRead {
-                val pointer = validatedPointer()
-                val currentPin = selection.pins.firstOrNull { it.revision == pointer }
-                val targets = listOf(pointer to currentPin) +
-                    selection.pins.filter { it.revision != pointer }.map { it.revision to it }
-                targets.map { (revision, pin) -> LoadedCatalogPair(loadPair(revision), revision, pin) }
-            }
-            loaded.forEach {
-                verifier.verify(it.pair, it.revision, it.pin)
-                putVerifiedPair(it.pair)
+            val existingTier1 = readOnlyRepeatableRead { tierCatalogs.findLatestForTier(SourceCapabilityAnalyzer.ENGINE_TIER_1) }
+            if (existingTier1 != null) {
+                verifier.verifyTierCatalog(existingTier1, expectedSchemaVersion = DocumentAssemblyService.CATALOG_SCHEMA_VERSION)
+                putVerifiedTierManifest(existingTier1)
             }
         }
     }
@@ -122,12 +124,9 @@ class ClientCatalogQueryService(
         if (tierKey != null) verifiedTierManifests.remove(tierKey)
     }
 
-    private fun selectedTierManifest(engineTier: Int): PublishedSourceCatalog? {
-        val repo = tierCatalogs ?: throw ServiceUnavailableException(
-            "signed client catalog is unavailable.",
-            code = "CLIENT_CATALOG_UNAVAILABLE",
-        )
-        return guarded {
+    private fun selectedTierManifest(engineTier: Int, appVersions: List<String>?): PublishedSourceCatalog? {
+        val repo = tierCatalogs ?: return fallbackV2ManifestForTier(appVersions)
+        val outcome = guarded {
             val resolved = readOnlyRepeatableRead {
                 val pointer = documents.latestPointer() ?: return@readOnlyRepeatableRead ResolvedTierManifest.None
                 val cached = cachedVerifiedTierManifest(engineTier, pointer)
@@ -139,15 +138,45 @@ class ClientCatalogQueryService(
                 }
             }
             when (resolved) {
-                ResolvedTierManifest.None -> null
+                ResolvedTierManifest.None -> TierResolution.Empty
 
-                ResolvedTierManifest.Missing -> error("tier $engineTier catalog is missing")
+                ResolvedTierManifest.Missing -> TierResolution.FallbackV2
 
-                is ResolvedTierManifest.Cached -> resolved.manifest
+                is ResolvedTierManifest.Cached -> TierResolution.Found(resolved.manifest)
 
                 is ResolvedTierManifest.Loaded -> {
                     verifier.verifyTierCatalog(resolved.tierCatalog, expectedSchemaVersion = DocumentAssemblyService.CATALOG_SCHEMA_VERSION)
-                    putVerifiedTierManifest(resolved.tierCatalog)
+                    TierResolution.Found(putVerifiedTierManifest(resolved.tierCatalog))
+                }
+            }
+        }
+        return when (outcome) {
+            TierResolution.Empty -> null
+            TierResolution.FallbackV2 -> fallbackV2ManifestForTier(appVersions)
+            is TierResolution.Found -> outcome.manifest
+        }
+    }
+
+    /** Pre-first-publish V17 rollout fallback: serve the verified v2 manifest until Tier-1 is first materialized. */
+    private fun fallbackV2ManifestForTier(appVersions: List<String>?): PublishedSourceCatalog? {
+        if (selection.enabled) return selectedPair(appVersions).manifest
+        return guarded {
+            val loaded = readOnlyRepeatableRead {
+                val pointer = documents.latestPointer() ?: return@readOnlyRepeatableRead null
+                val cached = cachedVerifiedPair(pointer, pin = null)
+                if (cached != null) {
+                    ResolvedCatalogPair.Cached(cached)
+                } else {
+                    ResolvedCatalogPair.Loaded(LoadedCatalogPair(loadPair(pointer), pointer, pin = null))
+                }
+            } ?: return@guarded null
+            when (loaded) {
+                is ResolvedCatalogPair.Cached -> loaded.pair.manifest
+
+                is ResolvedCatalogPair.Loaded -> {
+                    verifier.verify(loaded.loaded.pair, loaded.loaded.revision, pin = null)
+                    putVerifiedPair(loaded.loaded.pair)
+                    loaded.loaded.pair.manifest
                 }
             }
         }
@@ -280,6 +309,14 @@ class ClientCatalogQueryService(
         data class Cached(val manifest: PublishedSourceCatalog) : ResolvedTierManifest
 
         data class Loaded(val tierCatalog: PublishedTierCatalog) : ResolvedTierManifest
+    }
+
+    private sealed interface TierResolution {
+        data object Empty : TierResolution
+
+        data object FallbackV2 : TierResolution
+
+        data class Found(val manifest: PublishedSourceCatalog) : TierResolution
     }
 
     private fun <T> guarded(read: () -> T): T = try {

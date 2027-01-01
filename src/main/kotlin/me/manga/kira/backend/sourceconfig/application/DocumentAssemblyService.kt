@@ -180,6 +180,7 @@ class DocumentAssemblyService(
             generatedAt = generatedAt,
             instant = instant,
             v2RemovedApis = catalogResult.removedApis,
+            previousCatalog = catalogResult.previousCatalog,
         )
         materializeTier2Catalog(
             sortedAssembly = sortedAssembly,
@@ -325,13 +326,13 @@ class DocumentAssemblyService(
                     removedApis = removedApis.toList(),
                 ),
             )
-        return CatalogMaterialization(catalog, removedApis)
+        return CatalogMaterialization(catalog, previousCatalog, removedApis)
     }
 
     /**
      * Materialize Tier-1 strict `schemaVersion = 1` manifest:
      * - Chains strictly to Tier-1's OWN latest `(catalog_revision, manifest_checksum)` (or configured
-     *   `tier1SeedRevision`/`tier1SeedChecksum` on first Tier-1 bootstrap).
+     *   `tier1SeedRevision`/`tier1SeedChecksum`, or prior v2 `previousCatalog` on first V17 rollout).
      * - ZERO TOMBSTONING: any active/disabled/retired source upgraded to `minEngineVersion > 1` resolves
      *   its highest previously published Tier-1-compatible revision (keeping its lifecycle), or if none
      *   exists and it was previously in Tier-1, emits `lifecycle = "disabled"` at its last Tier-1 revision.
@@ -342,9 +343,10 @@ class DocumentAssemblyService(
         generatedAt: String,
         instant: Instant,
         v2RemovedApis: Set<String>,
+        previousCatalog: PublishedSourceCatalog?,
     ) {
         val previousTier1 = publishedTierCatalogs.findLatestForTier(SourceCapabilityAnalyzer.ENGINE_TIER_1)
-        val (previousRevision, previousChecksum) = resolveTier1Chain(previousTier1, catalogRevision)
+        val (previousRevision, previousChecksum) = resolveTier1Chain(previousTier1, previousCatalog, catalogRevision)
         val previousManifest =
             previousTier1?.let {
                 SourceConfigParser.strictJson.decodeFromString(SourceCatalogManifest.serializer(), it.manifestJson)
@@ -467,17 +469,19 @@ class DocumentAssemblyService(
         )
     }
 
-    private fun resolveTier1Chain(previousTier1: PublishedTierCatalog?, catalogRevision: Long): Pair<Long?, String?> {
+    private fun resolveTier1Chain(previousTier1: PublishedTierCatalog?, previousCatalog: PublishedSourceCatalog?, catalogRevision: Long): Pair<Long?, String?> {
         if (previousTier1 != null) {
             return previousTier1.catalogRevision to previousTier1.manifestChecksum
         }
         val seedRev = clientCatalogProperties.tier1SeedRevision
         val seedChecksum = clientCatalogProperties.tier1SeedChecksum
-        return if (seedRev != null && seedChecksum != null && seedRev < catalogRevision) {
-            seedRev to seedChecksum
-        } else {
-            null to null
+        if (seedRev != null && seedChecksum != null && seedRev < catalogRevision) {
+            return seedRev to seedChecksum
         }
+        if (previousCatalog != null && previousCatalog.catalogRevision < catalogRevision) {
+            return previousCatalog.catalogRevision to previousCatalog.checksum
+        }
+        return null to null
     }
 
     private fun resolveTier1Entry(source: AssemblySource, previousEntry: SourceCatalogEntry?, order: Int): SourceCatalogEntry? {
@@ -621,7 +625,11 @@ class DocumentAssemblyService(
             error("status $status must never reach source-catalog assembly")
     }
 
-    private data class CatalogMaterialization(val catalog: PublishedSourceCatalog, val removedApis: Set<String>)
+    private data class CatalogMaterialization(
+        val catalog: PublishedSourceCatalog,
+        val previousCatalog: PublishedSourceCatalog?,
+        val removedApis: Set<String>,
+    )
 
     companion object {
         /** The document schema version (PLAN §7 / §8 rule 1 — `SUPPORTED_SCHEMA_VERSION`). */

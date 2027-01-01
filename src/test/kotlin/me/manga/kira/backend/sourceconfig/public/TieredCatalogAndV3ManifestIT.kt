@@ -2,8 +2,10 @@ package me.manga.kira.backend.sourceconfig.public
 
 import me.manga.kira.backend.common.Sha256
 import me.manga.kira.backend.config.KiraClientCatalogProperties
+import me.manga.kira.backend.config.KiraClientCatalogProperties.SnapshotPin
 import me.manga.kira.backend.config.KiraClientCatalogProperties.TierVersionBinding
 import me.manga.kira.backend.sourceconfig.InitialSourceCatalogFixtures
+import me.manga.kira.backend.sourceconfig.SourceConfigFixtures
 import me.manga.kira.backend.sourceconfig.admin.AbstractAdminSourceIT
 import me.manga.kira.backend.sourceconfig.api.SourceCatalogV3Controller
 import me.manga.kira.backend.sourceconfig.application.ClientCatalogQueryService
@@ -20,6 +22,7 @@ import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogV3Manifest
 import me.manga.kira.backend.sourceconfig.signing.DocumentSigner
 import me.manga.kira.backend.sourceconfig.signing.SourceCatalogSignatureCodec
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -328,6 +331,116 @@ class TieredCatalogAndV3ManifestIT : AbstractAdminSourceIT() {
         assertEquals(m3.catalogRevision, tier2Latest.catalogRevision)
         assertNotEquals(m3.checksum, tier2Latest.manifestChecksum)
         assertNotEquals(m3.previousCatalogChecksum, tier2Latest.previousCatalogChecksum)
+    }
+
+    @Test
+    fun `promoting a WITHHELD legacy source directly to generic Tier-2 never leaks legacy r1 into Tier-1 or v3 fallback`() {
+        bootstrapInitialCatalog()
+        val lavatoonsTier2 =
+            SourceConfigFixtures.validGenericSource("Lavatoons").copy(
+                trustedDomainSuffixes = listOf("lavatoons.example"),
+                defaultHeadersPolicy = "browser",
+            )
+        createRevision("Lavatoons", lavatoonsTier2).andExpect { status { isCreated() } }
+        publish("Lavatoons", 2).andExpect { status { isOk() } }
+        enable("Lavatoons").andExpect { status { isOk() } }
+
+        val tier1 = servedJson.decodeFromString(SourceCatalogManifest.serializer(), fetchV3Manifest(engineVersion = 1).body)
+        val v3 = servedJson.decodeFromString(SourceCatalogV3Manifest.serializer(), fetchV3Manifest(engineVersion = 2).body)
+
+        assertFalse(tier1.sources.any { it.api == "Lavatoons" }, "WITHHELD legacy r1 must never appear in Tier-1")
+        assertFalse(tier1.removedSources.any { it.api == "Lavatoons" }, "promoted source must not be tombstoned in Tier-1")
+        assertEquals((0 until tier1.sources.size).toList(), tier1.sources.map { it.order })
+
+        val v3Lava = v3.sources.first { it.api == "Lavatoons" }
+        assertEquals(2, v3Lava.sourceRevision)
+        assertEquals(2, v3Lava.minEngineVersion)
+        assertNull(v3Lava.fallback, "legacy WITHHELD r1 must never be emitted as v3 fallback")
+    }
+
+    @Test
+    fun `brand-new Tier-2-only source is omitted from Tier-1 with contiguous order and null v3 fallback`() {
+        bootstrapInitialCatalog()
+        val tier2Only =
+            SourceConfigFixtures.validGenericSource("Tier2OnlySrc").copy(
+                imageHeaders = mapOf("Referer" to "{baseUrl}/"),
+                endpoints =
+                SourceConfigFixtures.validGenericSource("Tier2OnlySrc").endpoints.let { eps ->
+                    eps + ("home" to eps.getValue("home").copy(challengeMarkers = listOf("Just a moment")))
+                },
+            )
+        createSource(tier2Only).andExpect { status { isCreated() } }
+        publish("Tier2OnlySrc", 1).andExpect { status { isOk() } }
+
+        val tier1 = servedJson.decodeFromString(SourceCatalogManifest.serializer(), fetchV3Manifest(engineVersion = 1).body)
+        val v3 = servedJson.decodeFromString(SourceCatalogV3Manifest.serializer(), fetchV3Manifest(engineVersion = 2).body)
+
+        assertFalse(tier1.sources.any { it.api == "Tier2OnlySrc" })
+        assertFalse(tier1.removedSources.any { it.api == "Tier2OnlySrc" })
+        assertEquals((0 until tier1.sources.size).toList(), tier1.sources.map { it.order })
+
+        val v3Entry = v3.sources.first { it.api == "Tier2OnlySrc" }
+        assertEquals(1, v3Entry.sourceRevision)
+        assertEquals(2, v3Entry.minEngineVersion)
+        assertEquals(
+            listOf(SourceCapabilityAnalyzer.CAP_ENDPOINT_CHALLENGE_MARKERS, SourceCapabilityAnalyzer.CAP_FIELD_IMAGE_HEADERS),
+            v3Entry.requiredCapabilities,
+        )
+        assertNull(v3Entry.fallback)
+    }
+
+    @Test
+    fun `tierVersions with client-catalog enabled verifies startup routes Tier-1 and preserves baseline fallback`() {
+        val receipt = bootstrapInitialCatalog()
+        val baselinePin = SnapshotPin(receipt.documentRevision, receipt.documentChecksum, receipt.catalogChecksum)
+        val enabledQuery =
+            ClientCatalogQueryService(
+                config =
+                KiraClientCatalogProperties(
+                    enabled = true,
+                    baseline = baselinePin,
+                    currentVersions = listOf("2.0.0"),
+                    tierVersions =
+                    listOf(
+                        TierVersionBinding(appVersion = "1.0.5", engineTier = 1),
+                        TierVersionBinding(appVersion = "1.0.6", engineTier = 1),
+                    ),
+                ),
+                documents = publishedDocumentRepository,
+                catalogs = publishedSourceCatalogRepository,
+                verifier = storedCatalogPairVerifier,
+                transactionManager = transactionManager,
+                tierCatalogs = publishedTierCatalogRepository,
+            )
+        enabledQuery.validateStartup()
+
+        // Pre-first-publish V17 rollout safety: deleting tier rows falls back to verified v2 baseline without 503.
+        jdbcTemplate.update("DELETE FROM published_tier_catalogs")
+        enabledQuery.invalidateCache()
+        val preTierManifest = requireNotNull(enabledQuery.manifestForClient(listOf("1.0.6")))
+        assertEquals(receipt.catalogChecksum, preTierManifest.checksum)
+
+        // First publish after V17 rollout chains Tier-1 directly to prior v2 catalog checksum (zero chainAdvances fork).
+        val bootstrapSources = InitialSourceCatalogFixtures.approvedDocument().sources.associateBy { it.api }
+        val dilarTier2 = bootstrapSources.getValue("DilarV2").copy(defaultHeadersPolicy = "browser")
+        createRevision("DilarV2", dilarTier2).andExpect { status { isCreated() } }
+        publish("DilarV2", 2).andExpect { status { isOk() } }
+
+        enabledQuery.invalidateCache()
+        val tier1For106 = requireNotNull(enabledQuery.manifestForClient(listOf("1.0.6")))
+        val tier1For105 = requireNotNull(enabledQuery.manifestForClient(listOf("1.0.5")))
+        val currentFor200 = requireNotNull(enabledQuery.manifestForClient(listOf("2.0.0")))
+        val baselineForUnknown = requireNotNull(enabledQuery.manifestForClient(null))
+
+        assertEquals(tier1For106.checksum, tier1For105.checksum)
+        assertEquals(1, tier1For106.schemaVersion)
+        assertEquals(receipt.catalogRevision, tier1For106.previousCatalogRevision)
+        assertEquals(receipt.catalogChecksum, tier1For106.previousCatalogChecksum)
+        val tier1Parsed = servedJson.decodeFromString(SourceCatalogManifest.serializer(), tier1For106.manifestJson)
+        val currentParsed = servedJson.decodeFromString(SourceCatalogManifest.serializer(), currentFor200.manifestJson)
+        assertEquals(1, tier1Parsed.sources.first { it.api == "DilarV2" }.sourceRevision)
+        assertEquals(2, currentParsed.sources.first { it.api == "DilarV2" }.sourceRevision)
+        assertEquals(receipt.catalogChecksum, baselineForUnknown.checksum)
     }
 
     private fun fetchV3Manifest(engineVersion: Int): ManifestResponse {
