@@ -64,6 +64,14 @@ class JdbcPublishedSourceCatalogRepository(private val jdbc: JdbcTemplate) : Pub
                 entry.sourceSignature,
             )
         }
+        if (spec.entries.isNotEmpty()) {
+            val sourceIds = spec.entries.map { it.sourceConfigId }.distinct()
+            val slots = sourceIds.joinToString(",") { "?" }
+            jdbc.update(
+                "UPDATE source_configs SET ever_published = TRUE WHERE id IN ($slots) AND ever_published = FALSE",
+                *sourceIds.toTypedArray(),
+            )
+        }
         spec.removedApis.forEach { api ->
             jdbc.update(
                 "INSERT INTO published_source_catalog_removed (catalog_id, api, lifecycle) VALUES (?, ?, 'removed')",
@@ -82,7 +90,7 @@ class JdbcPublishedSourceCatalogRepository(private val jdbc: JdbcTemplate) : Pub
         ).firstOrNull()
 
     override fun previouslyPublishedApis(): Set<String> =
-        jdbc.queryForList("SELECT DISTINCT api FROM published_source_catalog_entries", String::class.java).toSet()
+        jdbc.queryForList("SELECT api FROM source_configs WHERE ever_published = TRUE", String::class.java).toSet()
 
     override fun findMembers(revision: Long, limit: Int): List<PublishedCatalogMember> {
         require(limit in 1..257)

@@ -65,6 +65,7 @@ class ClientCatalogStartupTest {
             assertSame(fixture.pinned.manifest, query.manifestForClient(listOf("9.0.1")))
             assertSame(fixture.current.document, query.documentMetaForClient(listOf("9.0.2")))
             assertFalse(TransactionSynchronizationManager.isActualTransactionActive())
+            query.invalidateCache()
             fixture.documentRows[100] = fixture.baseline.document.copy(documentJson = "synthetic corruption")
             assertThrows(ServiceUnavailableException::class.java) { query.documentForClient(null) }
             assertFalse(TransactionSynchronizationManager.isActualTransactionActive())

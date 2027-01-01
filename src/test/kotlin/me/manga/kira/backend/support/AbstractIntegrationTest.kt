@@ -1,6 +1,7 @@
 package me.manga.kira.backend.support
 
 import me.manga.kira.backend.security.AuthThrottleService
+import me.manga.kira.backend.sourceconfig.application.ClientCatalogQueryService
 import org.junit.jupiter.api.BeforeEach
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -53,6 +54,9 @@ abstract class AbstractIntegrationTest {
     @Autowired
     protected lateinit var authThrottleService: AuthThrottleService
 
+    @Autowired
+    protected lateinit var clientCatalogQueryService: ClientCatalogQueryService
+
     @BeforeEach
     fun resetState() {
         // 1) Break the pointer/self references that would block RESTRICT deletes.
@@ -104,6 +108,7 @@ abstract class AbstractIntegrationTest {
         // 3) Fresh sequence state (last_value NULL → next = START value 100).
         jdbcTemplate.execute("ALTER SEQUENCE seq_document_revision RESTART")
         authThrottleService.clearAll()
+        clientCatalogQueryService.invalidateCache()
         if (Files.isDirectory(tutorialMediaDirectory)) {
             Files.list(tutorialMediaDirectory).use { entries ->
                 entries.forEach { entry -> entry.toFile().deleteRecursively() }

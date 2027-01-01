@@ -25,6 +25,7 @@ import me.manga.kira.backend.sourceconfig.signing.DocumentSigningInput
 import me.manga.kira.backend.sourceconfig.signing.SourceCatalogSignatureCodec
 import me.manga.kira.backend.sourceconfig.validation.SourceConfigValidator
 import me.manga.kira.backend.sourceconfig.validation.ValidationResult
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
@@ -55,6 +56,7 @@ class DocumentAssemblyService(
     private val documentSigner: DocumentSigner,
     private val clock: Clock,
     private val initialCatalogPolicy: InitialSourceCatalogPolicy,
+    private val eventPublisher: ApplicationEventPublisher? = null,
 ) {
 
     /**
@@ -168,6 +170,7 @@ class DocumentAssemblyService(
 
         // The normal entry moves the pointer; initial bootstrap finalizes pointer/receipt/phase in
         // one CAS after both artifacts exist. Neither path can expose only one artifact family.
+        eventPublisher?.publishEvent(CatalogPublishedEvent(snapshot.documentRevision))
         return MaterializedPublication(snapshot, catalog)
     }
 

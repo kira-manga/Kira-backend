@@ -12,9 +12,11 @@ import org.springframework.context.annotation.Lazy
 import org.springframework.stereotype.Service
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.event.TransactionPhase
+import org.springframework.transaction.event.TransactionalEventListener
 import org.springframework.transaction.support.TransactionTemplate
 
-/** Client-only reads. Existing admin/latest queries and immutable source-artifact reads remain independent. */
+/** Client-only reads with bounded in-memory caching of verified immutable catalog pairs. */
 @Service
 @Lazy(false)
 class ClientCatalogQueryService(
@@ -31,23 +33,28 @@ class ClientCatalogQueryService(
             isolationLevel = TransactionDefinition.ISOLATION_REPEATABLE_READ
         }
     }
+    private val cacheLock = Any()
+    private val verifiedPairs = lruMap<VerifiedCatalogKey, StoredCatalogPair>(MAX_CACHE_ENTRIES)
+    private val verifiedKeyByRevision = lruMap<Long, VerifiedCatalogKey>(MAX_CACHE_ENTRIES)
+    private val cachedDocumentsByRevision = lruMap<Long, PublishedDocument>(MAX_CACHE_ENTRIES)
+    private val cachedManifestsByRevision = lruMap<Long, PublishedSourceCatalog>(MAX_CACHE_ENTRIES)
 
     fun documentForClient(appVersions: List<String>?): PublishedDocument? {
         if (selection.enabled) return selectedPair(appVersions).document
         validateLegacyVersion(appVersions)
-        return readOnlyRepeatableRead { documents.latestPointer()?.let(documents::findByRevision) }
+        return latestDocumentUnverified()
     }
 
     fun documentMetaForClient(appVersions: List<String>?): PublishedDocument? = if (selection.enabled) {
         selectedPair(appVersions).document
     } else {
-        readOnlyRepeatableRead { documents.latestPointer()?.let(documents::findByRevision) }
+        latestDocumentUnverified()
     }
 
     fun manifestForClient(appVersions: List<String>?): PublishedSourceCatalog? = if (selection.enabled) {
         selectedPair(appVersions).manifest
     } else {
-        readOnlyRepeatableRead { documents.latestPointer()?.let(catalogs::findByRevision) }
+        latestManifestUnverified()
     }
 
     /** Startup reads every configured pin and the current pointer in one snapshot, then verifies signatures outside DB. */
@@ -61,20 +68,85 @@ class ClientCatalogQueryService(
                     selection.pins.filter { it.revision != pointer }.map { it.revision to it }
                 targets.map { (revision, pin) -> LoadedCatalogPair(loadPair(revision), revision, pin) }
             }
-            loaded.forEach { verifier.verify(it.pair, it.revision, it.pin) }
+            loaded.forEach {
+                verifier.verify(it.pair, it.revision, it.pin)
+                putVerifiedPair(it.pair)
+            }
         }
     }
 
+    /** Evict all cached entries cleanly (used on explicit refresh and between integration tests). */
+    fun invalidateCache() = synchronized(cacheLock) {
+        verifiedPairs.clear()
+        verifiedKeyByRevision.clear()
+        cachedDocumentsByRevision.clear()
+        cachedManifestsByRevision.clear()
+    }
+
+    /** Refresh cache state cleanly after a new catalog revision commits; older immutable revisions stay warm. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    fun onCatalogPublished(event: CatalogPublishedEvent) = synchronized(cacheLock) {
+        val existingKey = verifiedKeyByRevision.remove(event.revision)
+        if (existingKey != null) verifiedPairs.remove(existingKey)
+        cachedDocumentsByRevision.remove(event.revision)
+        cachedManifestsByRevision.remove(event.revision)
+    }
+
     private fun selectedPair(appVersions: List<String>?): StoredCatalogPair = guarded {
-        val loaded = readOnlyRepeatableRead {
+        val resolved = readOnlyRepeatableRead {
             val pointer = validatedPointer()
             val pin = selection.pinFor(appVersions)
             val targetRevision = pin?.revision ?: pointer
             val targetPin = pin ?: selection.pins.firstOrNull { it.revision == pointer }
-            LoadedCatalogPair(loadPair(targetRevision), targetRevision, targetPin)
+            val cached = cachedVerifiedPair(targetRevision, targetPin)
+            if (cached != null) {
+                ResolvedCatalogPair.Cached(cached)
+            } else {
+                ResolvedCatalogPair.Loaded(LoadedCatalogPair(loadPair(targetRevision), targetRevision, targetPin))
+            }
         }
-        verifier.verify(loaded.pair, loaded.revision, loaded.pin)
-        loaded.pair
+        when (resolved) {
+            is ResolvedCatalogPair.Cached -> resolved.pair
+
+            is ResolvedCatalogPair.Loaded -> {
+                verifier.verify(resolved.loaded.pair, resolved.loaded.revision, resolved.loaded.pin)
+                putVerifiedPair(resolved.loaded.pair)
+                resolved.loaded.pair
+            }
+        }
+    }
+
+    private fun latestDocumentUnverified(): PublishedDocument? = readOnlyRepeatableRead {
+        val pointer = documents.latestPointer() ?: return@readOnlyRepeatableRead null
+        synchronized(cacheLock) { cachedDocumentsByRevision[pointer] }?.let { return@readOnlyRepeatableRead it }
+        documents.findByRevision(pointer)?.also { loaded ->
+            synchronized(cacheLock) { cachedDocumentsByRevision[pointer] = loaded }
+        }
+    }
+
+    private fun latestManifestUnverified(): PublishedSourceCatalog? = readOnlyRepeatableRead {
+        val pointer = documents.latestPointer() ?: return@readOnlyRepeatableRead null
+        synchronized(cacheLock) { cachedManifestsByRevision[pointer] }?.let { return@readOnlyRepeatableRead it }
+        catalogs.findByRevision(pointer)?.also { loaded ->
+            synchronized(cacheLock) { cachedManifestsByRevision[pointer] = loaded }
+        }
+    }
+
+    private fun cachedVerifiedPair(revision: Long, pin: SnapshotPin?): StoredCatalogPair? = synchronized(cacheLock) {
+        val key = verifiedKeyByRevision[revision] ?: return null
+        val pinMatches = pin == null || (
+            key.revision == pin.revision &&
+                key.documentChecksum == pin.documentChecksum &&
+                key.manifestChecksum == pin.manifestChecksum
+            )
+        if (!pinMatches) return null
+        verifiedPairs[key]
+    }
+
+    private fun putVerifiedPair(pair: StoredCatalogPair) = synchronized(cacheLock) {
+        val key = VerifiedCatalogKey(pair.document.documentRevision, pair.document.checksum, pair.manifest.checksum)
+        verifiedPairs[key] = pair
+        verifiedKeyByRevision[pair.document.documentRevision] = key
     }
 
     private fun validatedPointer(): Long {
@@ -93,7 +165,15 @@ class ClientCatalogQueryService(
         block()
     }
 
+    private data class VerifiedCatalogKey(val revision: Long, val documentChecksum: String, val manifestChecksum: String)
+
     private data class LoadedCatalogPair(val pair: StoredCatalogPair, val revision: Long, val pin: SnapshotPin?)
+
+    private sealed interface ResolvedCatalogPair {
+        data class Cached(val pair: StoredCatalogPair) : ResolvedCatalogPair
+
+        data class Loaded(val loaded: LoadedCatalogPair) : ResolvedCatalogPair
+    }
 
     private fun <T> guarded(read: () -> T): T = try {
         read()
@@ -110,10 +190,20 @@ class ClientCatalogQueryService(
         }
     }
 
+    private fun <K, V> lruMap(maxEntries: Int): MutableMap<K, V> = object : LinkedHashMap<K, V>(maxEntries + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>): Boolean = size > maxEntries
+    }
+
+    internal fun cachedVerifiedPairCount(): Int = synchronized(cacheLock) { verifiedPairs.size }
+
     private companion object {
+        const val MAX_CACHE_ENTRIES = 64
         val LEGACY_VERSION = Regex("""\d+(\.\d+){0,3}([-+][A-Za-z0-9.-]+)?""")
     }
 }
+
+/** Transactional domain event emitted when a new document/catalog revision is materialized. */
+data class CatalogPublishedEvent(val revision: Long)
 
 /** Bounded, immutable configuration projection; equality is exact, never a semantic-version range. */
 private class ClientCatalogSelection(config: KiraClientCatalogProperties) {
