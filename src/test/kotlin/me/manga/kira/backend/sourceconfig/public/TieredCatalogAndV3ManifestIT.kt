@@ -232,7 +232,7 @@ class TieredCatalogAndV3ManifestIT : AbstractAdminSourceIT() {
                 param("engineVersion", bad)
             }.andExpect {
                 status { isBadRequest() }
-                jsonPath("$.code") { value("INVALID_ENGINE_VERSION") }
+                jsonPath("$.errors[0].code") { value("INVALID_ENGINE_VERSION") }
             }
         }
     }
