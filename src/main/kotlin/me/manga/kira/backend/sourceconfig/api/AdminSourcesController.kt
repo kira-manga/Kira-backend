@@ -60,7 +60,12 @@ class AdminSourcesController(
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     fun create(httpRequest: HttpServletRequest, @AuthenticationPrincipal admin: AuthenticatedUser): SourceMutationResponse =
-        SourceMutationResponse.of(sourceAdminService.createSource(httpRequest.readBody(), admin.id))
+        SourceMutationResponse.of(
+            sourceAdminService.createSource(
+                httpRequest.readBoundedBody(MAX_SOURCE_BODY_BYTES, SOURCE_BODY_LIMIT_LABEL),
+                admin.id,
+            ),
+        )
 
     /**
      * `POST /admin/sources/import-bundled` (PLAN §4.3 / §12.2) — seed/re-sync from the app's bundled
@@ -75,7 +80,7 @@ class AdminSourcesController(
         @RequestHeader(name = AdminStepUpService.HEADER, required = false) proof: String?,
         @AuthenticationPrincipal admin: AuthenticatedUser,
     ): ImportBundledResponse {
-        val body = httpRequest.readBoundedBody(MAX_IMPORT_BODY_BYTES)
+        val body = httpRequest.readBoundedBody(MAX_IMPORT_BODY_BYTES, IMPORT_BODY_LIMIT_LABEL)
         stepUp.requireSourceMutation(admin.id, proof)
         return ImportBundledResponse.of(bundledImportService.import(body, admin.id))
     }
@@ -90,7 +95,13 @@ class AdminSourcesController(
     @PostMapping("/{api}/revisions")
     @ResponseStatus(HttpStatus.CREATED)
     fun createRevision(@PathVariable api: String, httpRequest: HttpServletRequest, @AuthenticationPrincipal admin: AuthenticatedUser): SourceMutationResponse =
-        SourceMutationResponse.of(sourceAdminService.createRevision(api, httpRequest.readBody(), admin.id))
+        SourceMutationResponse.of(
+            sourceAdminService.createRevision(
+                api,
+                httpRequest.readBoundedBody(MAX_SOURCE_BODY_BYTES, SOURCE_BODY_LIMIT_LABEL),
+                admin.id,
+            ),
+        )
 
     @GetMapping("/{api}/revisions")
     fun listRevisions(
@@ -193,25 +204,22 @@ class AdminSourcesController(
         return RollbackResponse.of(sourceAdminService.rollback(api, request.toRevision, admin.id))
     }
 
-    /** Read the raw request body (UTF-8) for the STRICT authoring parser (PLAN §7). */
-    private fun HttpServletRequest.readBody(): String = inputStream.readBytes().toString(Charsets.UTF_8)
-
     /**
-     * Read the raw request body (UTF-8) bounded to [maxBytes], enforcing the §4.5 `import-bundled` 5 MiB
-     * limit → **413** (PLAN §4.5). The declared `Content-Length` is checked first for a fast reject, but
-     * the read itself is also bounded (`readNBytes(maxBytes + 1)`) so an absent/chunked or under-reporting
-     * Content-Length cannot smuggle a larger body past the cap. The message never echoes any submitted
-     * content (§6 log-hygiene).
+     * Read the raw request body (UTF-8) bounded to [maxBytes], rejecting over-limit bodies with **413**
+     * (PLAN §4.5). The declared `Content-Length` is checked first for a fast reject, and the read itself
+     * is bounded (`readNBytes(maxBytes + 1)`) so an absent/chunked or under-reporting Content-Length
+     * cannot smuggle a larger body past the cap. The message never echoes any submitted content
+     * (§6 log-hygiene).
      */
-    private fun HttpServletRequest.readBoundedBody(maxBytes: Int): String {
-        if (contentLengthLong > maxBytes) throw payloadTooLarge(maxBytes)
+    private fun HttpServletRequest.readBoundedBody(maxBytes: Int, limitLabel: String): String {
+        if (contentLengthLong > maxBytes) throw payloadTooLarge(limitLabel)
         val bytes = inputStream.readNBytes(maxBytes + 1)
-        if (bytes.size > maxBytes) throw payloadTooLarge(maxBytes)
+        if (bytes.size > maxBytes) throw payloadTooLarge(limitLabel)
         return bytes.toString(Charsets.UTF_8)
     }
 
-    private fun payloadTooLarge(maxBytes: Int): PayloadTooLargeException =
-        PayloadTooLargeException("request body exceeds the ${maxBytes / (1024 * 1024)} MiB import limit.")
+    private fun payloadTooLarge(limitLabel: String): PayloadTooLargeException =
+        PayloadTooLargeException("request body exceeds the $limitLabel.")
 
     /** Parse the optional `?status=` filter into the enum; an unknown value is a 400 (PLAN §4.5). */
     private fun parseStatus(status: String?): SourceLifecycleStatus? = status?.let { raw ->
@@ -219,8 +227,13 @@ class AdminSourcesController(
             ?: throw BadRequestException("unknown status filter '$raw'.", code = "INVALID_STATUS_FILTER")
     }
 
-    private companion object {
+    internal companion object {
+        /** Per-source authoring (`create` / `createRevision`) body cap: 512 KiB. */
+        const val MAX_SOURCE_BODY_BYTES = 512 * 1024
+        const val SOURCE_BODY_LIMIT_LABEL = "512 KiB source config limit"
+
         /** `import-bundled` request-body cap (PLAN §4.5): 5 MiB (the real document is well under 1 MiB). */
         const val MAX_IMPORT_BODY_BYTES = 5 * 1024 * 1024
+        const val IMPORT_BODY_LIMIT_LABEL = "5 MiB import limit"
     }
 }

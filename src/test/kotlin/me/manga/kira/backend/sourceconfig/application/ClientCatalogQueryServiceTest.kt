@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
+import org.mockito.ArgumentMatchers.anyLong
 import org.mockito.Mockito.clearInvocations
 import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
@@ -50,6 +51,15 @@ class ClientCatalogQueryServiceTest {
         verify(fixture.catalogs).findByRevision(102)
         clearInvocations(fixture.documents, fixture.catalogs)
 
+        // Startup already verified and cached all pins + current pointer: reads hit cache with zero DB body reads.
+        assertSame(fixture.current.document, query.documentForClient(listOf("9.0.2")))
+        verify(fixture.documents).latestPointer()
+        verify(fixture.documents, never()).findByRevision(anyLong())
+        verify(fixture.catalogs, never()).findByRevision(anyLong())
+
+        // After cache invalidation, each cold client read loads only its selected stored pair and authoritative pointer.
+        query.invalidateCache()
+        clearInvocations(fixture.documents, fixture.catalogs)
         assertSame(fixture.current.document, query.documentForClient(listOf("9.0.2")))
         verify(fixture.documents).latestPointer()
         verify(fixture.documents).findByRevision(102)
@@ -86,6 +96,7 @@ class ClientCatalogQueryServiceTest {
             original.copy(previousDocumentRevision = 99, previousDocumentChecksum = "f".repeat(64)),
         )
         documentCases.forEach { value ->
+            query.invalidateCache()
             if (value == null) fixture.documentRows.remove(100) else fixture.documentRows[100] = value
             assertUnavailable { query.manifestForClient(null) }
         }
@@ -98,6 +109,7 @@ class ClientCatalogQueryServiceTest {
             manifest.copy(createdAt = manifest.createdAt.plusSeconds(1)),
             manifest.copy(previousCatalogRevision = 100, previousCatalogChecksum = "f".repeat(64)),
         ).forEach { value ->
+            query.invalidateCache()
             if (value == null) fixture.manifestRows.remove(100) else fixture.manifestRows[100] = value
             assertUnavailable { query.documentForClient(null) }
         }
@@ -107,13 +119,16 @@ class ClientCatalogQueryServiceTest {
     fun `missing or corrupt current pointer pair refuses current clients without blocking unaffected baseline pin`() {
         val query = fixture.query()
         query.validateStartup()
+        query.invalidateCache()
         fixture.documentRows.remove(102)
         assertUnavailable { query.documentForClient(listOf("9.0.2")) }
         assertSame(fixture.baseline.document, query.documentForClient(null))
         fixture.documentRows[102] = fixture.current.document
+        query.invalidateCache()
         fixture.manifestRows.remove(102)
         assertUnavailable { query.documentMetaForClient(listOf("9.0.2")) }
         assertSame(fixture.baseline.document, query.documentMetaForClient(null))
+        query.invalidateCache()
         fixture.manifestRows[102] = fixture.current.manifest.copy(manifestJson = "synthetic_PRIVATE_corruption")
         assertUnavailable { query.manifestForClient(listOf("9.0.2")) }
         assertSame(fixture.baseline.manifest, query.manifestForClient(null))

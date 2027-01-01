@@ -25,7 +25,7 @@ import java.sql.SQLException
 class FlywayMigrationIT : AbstractIntegrationTest() {
 
     @Test
-    fun `flyway history is exactly V1 through V13 then V13_1 V13_2 V13_3 V14 V15 in version order`() {
+    fun `flyway history is exactly V1 through V13 then V13_1 V13_2 V13_3 V14 V15 V16 in version order`() {
         val versions =
             jdbcTemplate.queryForList(
                 "SELECT version FROM flyway_schema_history " +
@@ -33,7 +33,22 @@ class FlywayMigrationIT : AbstractIntegrationTest() {
                     "ORDER BY installed_rank",
                 String::class.java,
             )
-        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15"), versions)
+        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15", "16"), versions)
+    }
+
+    @Test
+    fun `V16 drops duplicate catalog entry index and installs open changeset retention and ever_published indexes`() {
+        val indexes =
+            jdbcTemplate.queryForList(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'",
+                String::class.java,
+            ).toSet()
+        assertEquals(false, "idx_source_catalog_entry_revision" in indexes)
+        assertEquals(true, "idx_source_catalog_entries_api_rev_catalog" in indexes)
+        assertEquals(true, "idx_source_changesets_open" in indexes)
+        assertEquals(true, "idx_source_changesets_discarded_updated" in indexes)
+        assertEquals(true, "idx_source_validation_results_validated_at" in indexes)
+        assertEquals(true, "idx_source_configs_ever_published" in indexes)
     }
 
     @Test

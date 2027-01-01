@@ -47,6 +47,8 @@ class SourceConfigEntity(
     var baseUrl: String = "",
     @Column(name = "adult", nullable = false)
     var adult: Boolean = false,
+    @Column(name = "ever_published", nullable = false)
+    var everPublished: Boolean = false,
     @Column(name = "current_published_revision_id")
     var currentPublishedRevisionId: UUID? = null,
     @Column(name = "created_at", nullable = false)

@@ -18,7 +18,7 @@ import java.util.Base64
 /** Read-only integrity check of original stored envelopes. Never signs, canonicalizes again or repairs historical bytes. */
 @Component
 class StoredCatalogPairVerifier(private val signer: DocumentSigner) {
-    internal fun verify(pair: StoredCatalogPair, revision: Long, pin: SnapshotPin?) {
+    internal open fun verify(pair: StoredCatalogPair, revision: Long, pin: SnapshotPin?) {
         val (document, manifest) = pair
         check(document.documentRevision == revision && manifest.catalogRevision == revision)
         check(document.canonVersion == CanonicalJson.CANON_VERSION && manifest.canonVersion == CanonicalJson.CANON_VERSION)

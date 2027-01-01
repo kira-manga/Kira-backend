@@ -69,6 +69,11 @@ internal class ClientCatalogFixture {
 
     fun pin(pair: StoredCatalogPair) = SnapshotPin(pair.document.documentRevision, pair.document.checksum, pair.manifest.checksum)
 
+    fun addRevision(revision: Long, previous: StoredCatalogPair?): StoredCatalogPair = pair(revision, previous).also { created ->
+        documentRows[created.document.documentRevision] = created.document
+        manifestRows[created.manifest.catalogRevision] = created.manifest
+    }
+
     private fun pair(revision: Long, previous: StoredCatalogPair?): StoredCatalogPair {
         val time = Instant.parse("2026-01-01T00:00:00Z").plusSeconds(revision)
         val body = CanonicalJson.canonicalize(SourceConfigDocument.serializer(), SourceConfigDocument(1, time.toString(), revision, listOf(source)))

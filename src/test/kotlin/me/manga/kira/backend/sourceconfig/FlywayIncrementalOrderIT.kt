@@ -53,9 +53,9 @@ class FlywayIncrementalOrderIT {
 
             flyway(database, MigrationVersion.LATEST).migrate()
             assertEquals(
-                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15"),
+                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15", "16"),
                 historyVersions(database),
-                "V4 through V15 apply on top, in order",
+                "V4 through V16 apply on top, in order",
             )
         }
     }
@@ -68,9 +68,9 @@ class FlywayIncrementalOrderIT {
 
             flyway(database, MigrationVersion.LATEST).migrate()
             assertEquals(
-                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15"),
+                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15", "16"),
                 historyVersions(database),
-                "V5 through V15 apply on top, in order",
+                "V5 through V16 apply on top, in order",
             )
         }
     }
@@ -233,6 +233,41 @@ class FlywayIncrementalOrderIT {
             val names = columns.joinToString(",") { "'$it'" }
             assertEquals(oldState, rows(database, "SELECT (to_jsonb(s) - ARRAY[$names])::text FROM document_publication_state s"))
             assertTrue(rows(database, "SELECT ${columns.joinToString(",")} FROM document_publication_state").single().all { it == null })
+        }
+    }
+
+    @Test
+    fun `V15 upgrades cleanly to V16 and backfills ever_published only for catalog-published sources`() {
+        withFreshDatabase("flyway_v16_ever_published") { database ->
+            flyway(database, MigrationVersion.fromVersion("15")).migrate()
+            seedBootstrapMigrationHistory(database, "v2_history")
+            val draftSource = UUID.randomUUID()
+            execute(
+                database,
+                "INSERT INTO source_configs (id, api, display_name, language, engine, status, position, base_url, created_at, updated_at) " +
+                    "VALUES (?, 'Never Published Draft', 'Draft', 'en', 'generic', 'draft', 18, " +
+                    "'https://draft.invalid', TIMESTAMPTZ '2026-01-01T00:00:00Z', TIMESTAMPTZ '2026-01-01T00:00:00Z')",
+                draftSource,
+            )
+
+            val upgrade = flyway(database, MigrationVersion.fromVersion("16"))
+            assertFalse(upgrade.configuration.isOutOfOrder)
+            assertEquals(1, upgrade.migrate().migrationsExecuted)
+            upgrade.validate()
+
+            val flags = rows(database, "SELECT api, ever_published FROM source_configs ORDER BY api")
+            assertEquals(
+                listOf(
+                    listOf("Never Published Draft", "f"),
+                    listOf("Retained Source", "t"),
+                ),
+                flags,
+            )
+            val dupIndex = rows(
+                database,
+                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_source_catalog_entry_revision'",
+            )
+            assertTrue(dupIndex.isEmpty(), "V16 must drop duplicate index idx_source_catalog_entry_revision")
         }
     }
 
