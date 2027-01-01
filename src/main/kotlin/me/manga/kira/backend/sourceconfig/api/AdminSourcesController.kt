@@ -59,13 +59,12 @@ class AdminSourcesController(
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    fun create(httpRequest: HttpServletRequest, @AuthenticationPrincipal admin: AuthenticatedUser): SourceMutationResponse =
-        SourceMutationResponse.of(
-            sourceAdminService.createSource(
-                httpRequest.readBoundedBody(MAX_SOURCE_BODY_BYTES, SOURCE_BODY_LIMIT_LABEL),
-                admin.id,
-            ),
-        )
+    fun create(httpRequest: HttpServletRequest, @AuthenticationPrincipal admin: AuthenticatedUser): SourceMutationResponse = SourceMutationResponse.of(
+        sourceAdminService.createSource(
+            httpRequest.readBoundedBody(MAX_SOURCE_BODY_BYTES, SOURCE_BODY_LIMIT_LABEL),
+            admin.id,
+        ),
+    )
 
     /**
      * `POST /admin/sources/import-bundled` (PLAN §4.3 / §12.2) — seed/re-sync from the app's bundled
@@ -218,8 +217,7 @@ class AdminSourcesController(
         return bytes.toString(Charsets.UTF_8)
     }
 
-    private fun payloadTooLarge(limitLabel: String): PayloadTooLargeException =
-        PayloadTooLargeException("request body exceeds the $limitLabel.")
+    private fun payloadTooLarge(limitLabel: String): PayloadTooLargeException = PayloadTooLargeException("request body exceeds the $limitLabel.")
 
     /** Parse the optional `?status=` filter into the enum; an unknown value is a 400 (PLAN §4.5). */
     private fun parseStatus(status: String?): SourceLifecycleStatus? = status?.let { raw ->

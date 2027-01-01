@@ -239,8 +239,9 @@ class FlywayIncrementalOrderIT {
     @Test
     fun `V15 upgrades cleanly to V16 and backfills ever_published only for catalog-published sources`() {
         withFreshDatabase("flyway_v16_ever_published") { database ->
-            flyway(database, MigrationVersion.fromVersion("15")).migrate()
+            flyway(database, MigrationVersion.fromVersion("13.1")).migrate()
             seedBootstrapMigrationHistory(database, "v2_history")
+            flyway(database, MigrationVersion.fromVersion("15")).migrate()
             val draftSource = UUID.randomUUID()
             execute(
                 database,
