@@ -50,10 +50,9 @@ object SourceCapabilityAnalyzer {
         return SourceCapabilities(minEngineVersion = minVersion, requiredCapabilities = sorted)
     }
 
-    private fun usesChapterIdTemplate(endpoint: EndpointSpec): Boolean =
-        endpoint.url.contains(CHAPTER_ID_TOKEN) ||
-            endpoint.jsonBody.contains(CHAPTER_ID_TOKEN) ||
-            endpoint.formBody.values.any { it.contains(CHAPTER_ID_TOKEN) }
+    private fun usesChapterIdTemplate(endpoint: EndpointSpec): Boolean = endpoint.url.contains(CHAPTER_ID_TOKEN) ||
+        endpoint.jsonBody.contains(CHAPTER_ID_TOKEN) ||
+        endpoint.formBody.values.any { it.contains(CHAPTER_ID_TOKEN) }
 
     private const val CHAPTER_ID_TOKEN = "{chapterId}"
 }

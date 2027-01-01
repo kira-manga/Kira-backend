@@ -480,11 +480,7 @@ class DocumentAssemblyService(
         }
     }
 
-    private fun resolveTier1Entry(
-        source: AssemblySource,
-        previousEntry: SourceCatalogEntry?,
-        order: Int,
-    ): SourceCatalogEntry? {
+    private fun resolveTier1Entry(source: AssemblySource, previousEntry: SourceCatalogEntry?, order: Int): SourceCatalogEntry? {
         if (source.minEngineVersion <= SourceCapabilityAnalyzer.ENGINE_TIER_1) {
             val (keyId, sig) = resolveSourceSignature(source)
             return SourceCatalogEntry(
@@ -600,20 +596,18 @@ class DocumentAssemblyService(
         checksum: String,
         instant: Instant,
         canonicalJson: String,
-    ): DetachedSignature {
-        return requireNotNull(
-            documentSigner.signDetached(
-                SourceCatalogSignatureCodec.manifestPayload(
-                    catalogRevision = catalogRevision,
-                    previousCatalogRevision = previousCatalogRevision,
-                    previousCatalogChecksum = previousCatalogChecksum,
-                    checksum = checksum,
-                    createdAt = instant,
-                    manifestJson = canonicalJson,
-                ),
+    ): DetachedSignature = requireNotNull(
+        documentSigner.signDetached(
+            SourceCatalogSignatureCodec.manifestPayload(
+                catalogRevision = catalogRevision,
+                previousCatalogRevision = previousCatalogRevision,
+                previousCatalogChecksum = previousCatalogChecksum,
+                checksum = checksum,
+                createdAt = instant,
+                manifestJson = canonicalJson,
             ),
-        ) { "source-catalog signing requires configured Ed25519 signing" }
-    }
+        ),
+    ) { "source-catalog signing requires configured Ed25519 signing" }
 
     /** V2/v3 keep server lifecycle explicit; only tombstones use `removed`. */
     private fun catalogLifecycle(status: SourceLifecycleStatus): String = when (status) {

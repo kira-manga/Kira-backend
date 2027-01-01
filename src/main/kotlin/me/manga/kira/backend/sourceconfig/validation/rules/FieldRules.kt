@@ -74,7 +74,7 @@ object FieldRules {
         }
         if (transform.fn == "regex-extract") {
             val group = transform.args["group"]
-            if (group != null && (group.isEmpty() || group.any { it !in '0'..'9' } || group.toIntOrNull() == null)) {
+            if (group != null && !isValidRegexGroup(group)) {
                 findings.error(
                     ValidationCodes.FIELD_REGEX_GROUP_INVALID,
                     "$path.args.group",
@@ -83,4 +83,6 @@ object FieldRules {
             }
         }
     }
+
+    private fun isValidRegexGroup(group: String): Boolean = group.isNotEmpty() && group.all { it in '0'..'9' } && group.toIntOrNull() != null
 }

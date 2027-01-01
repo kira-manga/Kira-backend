@@ -229,11 +229,7 @@ class SourcePreviewController internal constructor(
             return PreviewExecution(invoke(engine), generated)
         }
 
-        private suspend fun runChaptersPreview(
-            config: SharedSourceConfig,
-            request: SourcePreviewRequest,
-            mangaRef: SourceMangaRef,
-        ): PreviewExecution {
+        private suspend fun runChaptersPreview(config: SharedSourceConfig, request: SourcePreviewRequest, mangaRef: SourceMangaRef): PreviewExecution {
             val chaptersEndpoint = config.endpoints["chapters"]
             if (chaptersEndpoint == null) {
                 val execution = runSingleRequest(config, request) { it.details(mangaRef) }

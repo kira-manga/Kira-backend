@@ -59,13 +59,8 @@ internal object UrlSafety {
      * single-label TLDs, and IP literals.
      */
     fun isValidDomainSuffix(suffix: String): Boolean {
-        if (suffix.isEmpty() || suffix.endsWith('.') || hasDisallowedHostChar(suffix) || '*' in suffix) {
-            return false
-        }
-        if (!isAsciiDnsName(suffix) || isCanonicalIpv4(suffix)) return false
-        val labels = suffix.split('.')
-        if (labels.size < 2) return false
-        return !hasNumericLastLabel(suffix)
+        if (!isStrictBareHost(suffix) || '*' in suffix || isCanonicalIpv4(suffix)) return false
+        return suffix.split('.').size >= 2
     }
 
     /**
@@ -73,9 +68,7 @@ internal object UrlSafety {
      * optional valid port, no userinfo/query/fragment, no path beyond optional trailing `/`).
      */
     fun isValidSignedHttpsOrigin(rawUrl: String): Boolean {
-        if (rawUrl.isEmpty() || '#' in rawUrl || rawUrl.any { it.isWhitespace() || it.code <= 0x20 || it.code in 0x7F..0x9F || it in "\\\"<>^`{|}" }) {
-            return false
-        }
+        if (rawUrl.isEmpty() || hasInvalidOriginChar(rawUrl)) return false
         val uri =
             try {
                 URI(rawUrl)
@@ -91,6 +84,12 @@ internal object UrlSafety {
         val validQueryAndFragment = uri.rawQuery == null && uri.rawFragment == null
         return validScheme && validAuthority && validPort && validPath && validQueryAndFragment && isStrictBareHost(host)
     }
+
+    private fun hasInvalidOriginChar(value: String): Boolean = value.any { ch ->
+        isControlOrWhitespace(ch) || ch in "#\\\"<>^`{|}"
+    }
+
+    private fun isControlOrWhitespace(ch: Char): Boolean = ch.isWhitespace() || ch.code <= 0x20 || ch.code in 0x7F..0x9F
 
     private fun hasDisallowedHostChar(value: String): Boolean = value.any { ch ->
         ch in ":/?#@\\%_" || ch.isWhitespace() || ch.code <= 0x20 || ch.code >= 0x7F

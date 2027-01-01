@@ -25,6 +25,7 @@ import java.util.UUID
  */
 @Entity
 @Table(name = "source_config_revisions")
+@Suppress("LongParameterList")
 class SourceConfigRevisionEntity(
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)

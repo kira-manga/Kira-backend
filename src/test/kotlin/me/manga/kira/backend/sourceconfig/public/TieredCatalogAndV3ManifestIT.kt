@@ -104,11 +104,11 @@ class TieredCatalogAndV3ManifestIT : AbstractAdminSourceIT() {
         val tier1AfterDilarManifest = servedJson.decodeFromString(SourceCatalogManifest.serializer(), tier1AfterDilar.body)
         val v3AfterDilarManifest = servedJson.decodeFromString(SourceCatalogV3Manifest.serializer(), v3AfterDilar.body)
 
-        // Verify Team X domain move as a subsequent publish (r2 -> fareeqx.com).
+        // Verify Team X domain move as a subsequent publish (r2 -> next.fareeqx.com).
         val teamXDomainMoveModel =
             bootstrapSources.getValue("Team X").copy(
-                baseUrl = "https://fareeqx.com",
-                previousHosts = (bootstrapSources.getValue("Team X").previousHosts + "olympustaff.com").distinct(),
+                baseUrl = "https://next.fareeqx.com",
+                previousHosts = (bootstrapSources.getValue("Team X").previousHosts + "fareeqx.com").distinct(),
             )
         createRevision("Team X", teamXDomainMoveModel).andExpect { status { isCreated() } }
         publish("Team X", 2).andExpect { status { isOk() } }
@@ -305,11 +305,11 @@ class TieredCatalogAndV3ManifestIT : AbstractAdminSourceIT() {
         assertEquals(1, m2Parsed.sources.first { it.api == "DilarV2" }.sourceRevision)
         assertTrue(m2Parsed.removedSources.isEmpty())
 
-        // Publish 3: Team X domain migration (olympustaff.com -> fareeqx.com).
+        // Publish 3: Team X domain migration (fareeqx.com -> next.fareeqx.com).
         val teamXMove =
             bootstrapSources.getValue("Team X").copy(
-                baseUrl = "https://fareeqx.com",
-                previousHosts = (bootstrapSources.getValue("Team X").previousHosts + "olympustaff.com").distinct(),
+                baseUrl = "https://next.fareeqx.com",
+                previousHosts = (bootstrapSources.getValue("Team X").previousHosts + "fareeqx.com").distinct(),
             )
         createRevision("Team X", teamXMove).andExpect { status { isCreated() } }
         publish("Team X", 2).andExpect { status { isOk() } }
@@ -353,12 +353,7 @@ class TieredCatalogAndV3ManifestIT : AbstractAdminSourceIT() {
         )
     }
 
-    private fun assertVerifiedManifest(
-        response: ManifestResponse,
-        catalogRevision: Long,
-        expectedPrevRev: Long?,
-        expectedPrevChecksum: String?,
-    ) {
+    private fun assertVerifiedManifest(response: ManifestResponse, catalogRevision: Long, expectedPrevRev: Long?, expectedPrevChecksum: String?) {
         assertEquals(Sha256.hexUtf8(response.body), response.checksum)
         assertEquals(expectedPrevRev, response.previousRevision)
         assertEquals(expectedPrevChecksum, response.previousChecksum)
