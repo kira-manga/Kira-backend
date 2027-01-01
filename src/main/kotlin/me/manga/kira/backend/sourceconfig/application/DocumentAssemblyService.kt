@@ -625,11 +625,7 @@ class DocumentAssemblyService(
             error("status $status must never reach source-catalog assembly")
     }
 
-    private data class CatalogMaterialization(
-        val catalog: PublishedSourceCatalog,
-        val previousCatalog: PublishedSourceCatalog?,
-        val removedApis: Set<String>,
-    )
+    private data class CatalogMaterialization(val catalog: PublishedSourceCatalog, val previousCatalog: PublishedSourceCatalog?, val removedApis: Set<String>)
 
     companion object {
         /** The document schema version (PLAN §7 / §8 rule 1 — `SUPPORTED_SCHEMA_VERSION`). */
