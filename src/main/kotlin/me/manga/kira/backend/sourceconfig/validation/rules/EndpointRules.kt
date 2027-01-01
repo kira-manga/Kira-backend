@@ -9,15 +9,15 @@ import me.manga.kira.backend.sourceconfig.validation.sourcePath
 
 /**
  * Endpoint rules for **generic** sources: presence (PLAN §8 rule 13 + server rule 31) and per-verb
- * shape (rule 14). Pure. `chapters` is deliberately NOT required — the chapter list parses inline
- * from the details response; a declared `chapters` endpoint is the optional two-request pattern
- * (rule 31 evidence: 4 of 12 real generic stanzas ship without it).
+ * shape (rule 14 + Phase 1 de-hardcoded encrypted reader, endpoint headers, pageStart, challengeMarkers).
+ * Pure. `chapters` is deliberately NOT required — the chapter list parses inline from the details response.
  */
 object EndpointRules {
 
     private val FORMATS = setOf("json", "html", "script-json", "dilar-ecies-v16")
     private val LIST_FILTER_OPS = setOf("equals", "notEquals", "contains", "notNull", "isNull")
     private val LIST_FILTER_MODES = setOf("include", "exclude")
+    private const val MAX_CHALLENGE_MARKER_LENGTH = 256
 
     fun check(source: SourceConfig, ctx: RuleContext, findings: Findings) {
         val base = sourcePath(source.api)
@@ -38,7 +38,7 @@ object EndpointRules {
 
         // Rule 14 — per-endpoint shape for every declared verb.
         for ((verb, endpoint) in endpoints) {
-            checkEndpoint(verb, endpoint, "$base.endpoints[$verb]", findings)
+            checkEndpoint(verb, endpoint, "$base.endpoints[$verb]", ctx, findings)
             if (endpoint.format == "dilar-ecies-v16" && !isValidEncryptedReader(source, verb, endpoint)) {
                 findings.error(
                     ValidationCodes.ENDPOINT_ENCRYPTED_READER_INVALID,
@@ -50,11 +50,20 @@ object EndpointRules {
     }
 
     private fun isValidEncryptedReader(source: SourceConfig, verb: String, endpoint: EndpointSpec): Boolean {
-        val compiledEndpoint = verb == "pages" &&
-            endpoint.url == "{baseUrl}/api/chapters/{chapterId}" && source.baseUrl == "https://dilar.tube"
-        val readOnly = endpoint.method.lowercase() in setOf("", "get") &&
-            endpoint.formBody.isEmpty() && endpoint.jsonBody.isEmpty()
-        val headerFree = !source.usesCapturedHeaders && source.headers.isEmpty()
+        val compiledEndpoint =
+            verb == "pages" &&
+                endpoint.url == "{baseUrl}/api/chapters/{chapterId}" &&
+                UrlSafety.isValidSignedHttpsOrigin(source.baseUrl)
+        val readOnly =
+            endpoint.method.lowercase() in setOf("", "get") &&
+                endpoint.formBody.isEmpty() &&
+                endpoint.jsonBody.isEmpty()
+        val headerFree =
+            !source.usesCapturedHeaders &&
+                source.headers.isEmpty() &&
+                source.imageHeaders.isEmpty() &&
+                source.defaultHeadersPolicy == "none" &&
+                endpoint.headers.isEmpty()
         return compiledEndpoint && readOnly && headerFree
     }
 
@@ -64,7 +73,7 @@ object EndpointRules {
         }
     }
 
-    private fun checkEndpoint(verb: String, endpoint: EndpointSpec, path: String, findings: Findings) {
+    private fun checkEndpoint(verb: String, endpoint: EndpointSpec, path: String, ctx: RuleContext, findings: Findings) {
         if (endpoint.singlePage && verb !in setOf("home", "featured", "search")) {
             findings.error(
                 ValidationCodes.ENDPOINT_SINGLE_PAGE_UNSUPPORTED,
@@ -104,6 +113,37 @@ object EndpointRules {
                 "endpoint '$verb' has unknown format '${endpoint.format}'.",
             )
         }
+        if (endpoint.pageStart < 0) {
+            findings.error(
+                ValidationCodes.ENDPOINT_PAGE_START_INVALID,
+                "$path.pageStart",
+                "endpoint '$verb' pageStart must be non-negative.",
+            )
+        }
+        SourceRules.checkHeaderMap(endpoint.headers, ctx, findings, "$path.headers")
+        checkChallengeMarkers(endpoint.challengeMarkers, "$path.challengeMarkers", findings)
+        checkListFilters(endpoint, path, findings)
+    }
+
+    private fun checkChallengeMarkers(markers: List<String>, path: String, findings: Findings) {
+        markers.forEachIndexed { i, marker ->
+            if (marker.isBlank()) {
+                findings.error(
+                    ValidationCodes.ENDPOINT_CHALLENGE_MARKER_INVALID,
+                    "$path[$i]",
+                    "challengeMarkers must not contain blank entries.",
+                )
+            } else if (marker.length > MAX_CHALLENGE_MARKER_LENGTH) {
+                findings.error(
+                    ValidationCodes.ENDPOINT_CHALLENGE_MARKER_INVALID,
+                    "$path[$i]",
+                    "challengeMarkers entry exceeds maximum length of $MAX_CHALLENGE_MARKER_LENGTH.",
+                )
+            }
+        }
+    }
+
+    private fun checkListFilters(endpoint: EndpointSpec, path: String, findings: Findings) {
         endpoint.listFilters.forEachIndexed { i, lf ->
             if (lf.op !in LIST_FILTER_OPS) {
                 findings.error(

@@ -58,6 +58,7 @@ class ContractInventoryTest {
                 "engine", "minAppVersion", "headers", "usesCapturedHeaders", "pagination", "endpoints",
                 "fields", "blacklistGenres", "siteState", "lifecycle", "previousHosts",
                 "previousImageHosts", "trustedHosts", "icon", "filters",
+                "trustedDomainSuffixes", "imageHeaders", "defaultHeadersPolicy", "identityHosts",
             ),
             keysOf(SourceConfig.serializer(), SourceConfig(api = "a", language = "l", baseUrl = "b")),
         )
@@ -70,7 +71,7 @@ class ContractInventoryTest {
         assertEquals(
             setOf(
                 "url", "method", "format", "scriptId", "root", "rootDirs", "listSelector", "formBody", "jsonBody", "listFilters",
-                "pageParam", "lastPageLocator", "singlePage",
+                "pageParam", "lastPageLocator", "singlePage", "headers", "challengeMarkers", "pageStart",
             ),
             keysOf(EndpointSpec.serializer(), EndpointSpec(url = "u")),
         )
@@ -115,6 +116,8 @@ class ContractInventoryTest {
         assertEquals(PaginationSpec(), s.pagination)
         assertTrue(s.headers.isEmpty() && s.endpoints.isEmpty() && s.fields.isEmpty() && s.filters.isEmpty())
         assertTrue(s.previousHosts.isEmpty() && s.previousImageHosts.isEmpty() && s.trustedHosts.isEmpty())
+        assertTrue(s.trustedDomainSuffixes.isEmpty() && s.imageHeaders.isEmpty() && s.identityHosts.isEmpty())
+        assertEquals("none", s.defaultHeadersPolicy)
         assertEquals(null, s.icon)
     }
 
@@ -133,6 +136,9 @@ class ContractInventoryTest {
         EndpointSpec(url = "u").let {
             assertEquals("get", it.method)
             assertEquals("", it.format)
+            assertTrue(it.headers.isEmpty())
+            assertTrue(it.challengeMarkers.isEmpty())
+            assertEquals(1, it.pageStart)
         }
         FieldSpec().let { assertEquals("text", it.attr) }
         FilterSpec(path = "p", op = "equals").let {
@@ -162,6 +168,9 @@ class ContractInventoryTest {
         // The app parses key-order-insensitively and defaults omit; a re-parse must be equal.
         val original = SourceConfig(api = "a", language = "l", baseUrl = "https://x", engine = "generic")
         val canonical = me.manga.kira.backend.sourceconfig.parsing.SourceConfigParser.canonicalSource(original)
+        for (omittedKey in listOf("trustedDomainSuffixes", "imageHeaders", "defaultHeadersPolicy", "identityHosts", "challengeMarkers", "pageStart")) {
+            assertFalse(canonical.contains(omittedKey), "default-valued $omittedKey must be omitted from kcj-1")
+        }
         val reparsed: SourceConfig = decode(SourceConfig.serializer(), canonical)
         assertEquals(original, reparsed)
     }

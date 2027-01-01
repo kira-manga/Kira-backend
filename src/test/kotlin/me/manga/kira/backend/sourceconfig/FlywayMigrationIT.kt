@@ -25,7 +25,7 @@ import java.sql.SQLException
 class FlywayMigrationIT : AbstractIntegrationTest() {
 
     @Test
-    fun `flyway history is exactly V1 through V13 then V13_1 V13_2 V13_3 V14 V15 V16 in version order`() {
+    fun `flyway history is exactly V1 through V13 then V13_1 V13_2 V13_3 V14 V15 V16 V17 in version order`() {
         val versions =
             jdbcTemplate.queryForList(
                 "SELECT version FROM flyway_schema_history " +
@@ -33,7 +33,49 @@ class FlywayMigrationIT : AbstractIntegrationTest() {
                     "ORDER BY installed_rank",
                 String::class.java,
             )
-        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15", "16"), versions)
+        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15", "16", "17"), versions)
+    }
+
+    @Test
+    fun `V17 adds revision capability and signature columns plus published_tier_catalogs table and indexes`() {
+        val revisionCols =
+            jdbcTemplate.queryForList(
+                "SELECT column_name FROM information_schema.columns " +
+                    "WHERE table_schema = 'public' AND table_name = 'source_config_revisions'",
+                String::class.java,
+            ).toSet()
+        assertEquals(
+            true,
+            setOf("min_engine_version", "required_capabilities", "source_signature", "source_signing_key_id").all { it in revisionCols },
+        )
+        val tierCols =
+            jdbcTemplate.queryForList(
+                "SELECT column_name FROM information_schema.columns " +
+                    "WHERE table_schema = 'public' AND table_name = 'published_tier_catalogs'",
+                String::class.java,
+            ).toSet()
+        assertEquals(
+            setOf(
+                "engine_tier",
+                "catalog_revision",
+                "schema_version",
+                "manifest_json",
+                "manifest_checksum",
+                "previous_catalog_revision",
+                "previous_catalog_checksum",
+                "signature_base64",
+                "signing_key_id",
+                "generated_at",
+            ),
+            tierCols,
+        )
+        val indexes =
+            jdbcTemplate.queryForList(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'",
+                String::class.java,
+            ).toSet()
+        assertEquals(true, "idx_revisions_source_tier_published" in indexes)
+        assertEquals(true, "idx_published_tier_catalogs_tier_revision_desc" in indexes)
     }
 
     @Test

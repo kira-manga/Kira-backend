@@ -128,6 +128,10 @@ data class AssemblySource(
     val revisionNumber: Int = 0,
     val checksum: String = "",
     val canonVersion: String = "",
+    val minEngineVersion: Int = 1,
+    val requiredCapabilities: List<String> = emptyList(),
+    val sourceSignature: String? = null,
+    val sourceSigningKeyId: String? = null,
 )
 
 /**

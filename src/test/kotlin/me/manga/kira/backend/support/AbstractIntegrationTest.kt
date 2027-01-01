@@ -2,6 +2,7 @@ package me.manga.kira.backend.support
 
 import me.manga.kira.backend.security.AuthThrottleService
 import me.manga.kira.backend.sourceconfig.application.ClientCatalogQueryService
+import me.manga.kira.backend.sourceconfig.application.TierCatalogQueryService
 import org.junit.jupiter.api.BeforeEach
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -57,6 +58,9 @@ abstract class AbstractIntegrationTest {
     @Autowired
     protected lateinit var clientCatalogQueryService: ClientCatalogQueryService
 
+    @Autowired
+    protected lateinit var tierCatalogQueryService: TierCatalogQueryService
+
     @BeforeEach
     fun resetState() {
         // 1) Break the pointer/self references that would block RESTRICT deletes.
@@ -82,6 +86,7 @@ abstract class AbstractIntegrationTest {
         jdbcTemplate.update("UPDATE tutorial_categories SET published_revision_id = NULL")
         // 2) Children → parents (respecting the RESTRICT FKs). audit_log.actor_user_id → users, and the
         //    completion tables → users / each other, so all are cleared before users (Phase 6 / Phase 9).
+        jdbcTemplate.update("DELETE FROM published_tier_catalogs")
         jdbcTemplate.update("DELETE FROM published_source_catalog_removed")
         jdbcTemplate.update("DELETE FROM published_source_catalog_entries")
         jdbcTemplate.update("DELETE FROM published_source_catalogs")
@@ -109,6 +114,7 @@ abstract class AbstractIntegrationTest {
         jdbcTemplate.execute("ALTER SEQUENCE seq_document_revision RESTART")
         authThrottleService.clearAll()
         clientCatalogQueryService.invalidateCache()
+        tierCatalogQueryService.invalidateCache()
         if (Files.isDirectory(tutorialMediaDirectory)) {
             Files.list(tutorialMediaDirectory).use { entries ->
                 entries.forEach { entry -> entry.toFile().deleteRecursively() }

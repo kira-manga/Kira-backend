@@ -7,17 +7,14 @@ import me.manga.kira.backend.sourceconfig.validation.ValidationCodes
 import me.manga.kira.backend.sourceconfig.validation.sourcePath
 
 /**
- * Fail-closed resource-safety limits for source documents.
- *
- * The HTTP body limit bounds bytes, but a compact JSON document can still contain enough tiny
- * collection entries to make semantic validation disproportionately expensive. These limits are
- * intentionally well above the shipping catalog and are checked before the detailed rules walk a
- * document. Invalid oversized objects are not probed further.
+ * Fail-closed resource-safety limits for source documents (parity with `DefaultSourceConfigValidator`).
  */
 object ComplexityRules {
     const val MAX_SOURCES = 512
     const val MAX_COLLECTION_ENTRIES = 256
+    const val MAX_FILTER_OPTIONS = 1024
     const val MAX_FILTERS = 128
+    const val MAX_CHALLENGE_MARKERS = 16
     const val MAX_SOURCE_COMPLEXITY = 20_000L
 
     fun document(document: SourceConfigDocument, findings: Findings): Boolean {
@@ -46,24 +43,31 @@ object ComplexityRules {
         }
 
         bounded("headers", source.headers.size)
+        bounded("imageHeaders", source.imageHeaders.size)
         bounded("endpoints", source.endpoints.size, 16)
         bounded("fields", source.fields.size)
         bounded("blacklistGenres", source.blacklistGenres.size)
         bounded("previousHosts", source.previousHosts.size)
         bounded("previousImageHosts", source.previousImageHosts.size)
         bounded("trustedHosts", source.trustedHosts.size)
+        bounded("trustedDomainSuffixes", source.trustedDomainSuffixes.size)
+        bounded("identityHosts", source.identityHosts.size)
         bounded("filters", source.filters.size, MAX_FILTERS)
 
         var complexity =
-            source.headers.size.toLong() + source.endpoints.size + source.fields.size +
-                source.blacklistGenres.size + source.previousHosts.size +
-                source.previousImageHosts.size + source.trustedHosts.size + source.filters.size
+            source.headers.size.toLong() + source.imageHeaders.size + source.endpoints.size +
+                source.fields.size + source.blacklistGenres.size + source.previousHosts.size +
+                source.previousImageHosts.size + source.trustedHosts.size +
+                source.trustedDomainSuffixes.size + source.identityHosts.size + source.filters.size
 
         source.endpoints.values.take(MAX_COLLECTION_ENTRIES).forEach { endpoint ->
             bounded("endpoints[].rootDirs", endpoint.rootDirs.size)
             bounded("endpoints[].formBody", endpoint.formBody.size)
             bounded("endpoints[].listFilters", endpoint.listFilters.size)
-            complexity += endpoint.rootDirs.size + endpoint.formBody.size + endpoint.listFilters.size
+            bounded("endpoints[].headers", endpoint.headers.size)
+            bounded("endpoints[].challengeMarkers", endpoint.challengeMarkers.size, MAX_CHALLENGE_MARKERS)
+            complexity += endpoint.rootDirs.size + endpoint.formBody.size + endpoint.listFilters.size +
+                endpoint.headers.size + endpoint.challengeMarkers.size
         }
         source.fields.values.take(MAX_COLLECTION_ENTRIES).forEach { field ->
             bounded("fields[].fallbackSelectors", field.fallbackSelectors.size)
@@ -78,7 +82,7 @@ object ComplexityRules {
             }
         }
         source.filters.take(MAX_FILTERS).forEach { filter ->
-            bounded("filters[].options", filter.options.size)
+            bounded("filters[].options", filter.options.size, MAX_FILTER_OPTIONS)
             bounded("filters[].defaults", filter.defaults.size)
             bounded("filters[].visibleWhen", filter.visibleWhen.size)
             bounded("filters[].appliesTo", filter.appliesTo.size, 16)

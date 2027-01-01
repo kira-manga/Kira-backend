@@ -1,5 +1,8 @@
 package me.manga.kira.backend.sourceconfig.infrastructure
 
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import me.manga.kira.backend.common.CanonicalJson
 import me.manga.kira.backend.sourceconfig.domain.AdminSourceListing
 import me.manga.kira.backend.sourceconfig.domain.AssemblySource
 import me.manga.kira.backend.sourceconfig.domain.NewSourceConfig
@@ -86,7 +89,9 @@ class JpaSourceConfigRepositoryAdapter(private val jpa: SpringDataSourceConfigRe
 
     override fun findSourcesForAssembly(): List<AssemblySource> = jdbcTemplate.query(
         "SELECT s.id AS source_config_id, r.id AS source_revision_id, s.api, s.position, s.engine, s.status, " +
-            "r.revision_number, r.checksum, r.canon_version, r.config_canonical_json " +
+            "r.revision_number, r.checksum, r.canon_version, r.config_canonical_json, " +
+            "r.min_engine_version, r.required_capabilities::text AS required_capabilities, " +
+            "r.source_signature, r.source_signing_key_id " +
             "FROM source_configs s " +
             "LEFT JOIN source_config_revisions r ON r.id = s.current_published_revision_id " +
             "WHERE s.status IN ('active', 'disabled', 'retired') AND s.engine = 'generic' " +
@@ -194,8 +199,20 @@ class JpaSourceConfigRepositoryAdapter(private val jpa: SpringDataSourceConfigRe
                     requireNotNull(rs.getString("config_canonical_json")) {
                         "published source '${rs.getString("api")}' has no current revision; refusing partial document assembly"
                     },
+                    minEngineVersion = rs.getInt("min_engine_version"),
+                    requiredCapabilities = decodeCapabilities(rs.getString("required_capabilities")),
+                    sourceSignature = rs.getString("source_signature"),
+                    sourceSigningKeyId = rs.getString("source_signing_key_id"),
                 )
             }
+
+        val CAPABILITIES_SERIALIZER = ListSerializer(String.serializer())
+
+        fun decodeCapabilities(raw: String?): List<String> = if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            CanonicalJson.json.decodeFromString(CAPABILITIES_SERIALIZER, raw)
+        }
 
         val METADATA_MAPPER =
             RowMapper { rs: ResultSet, _: Int ->

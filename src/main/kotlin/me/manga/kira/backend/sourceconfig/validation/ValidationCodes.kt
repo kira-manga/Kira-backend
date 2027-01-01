@@ -24,6 +24,8 @@ object ValidationCodes {
     const val UNKNOWN_SITE_STATE = "UNKNOWN_SITE_STATE" // rule 7
     const val UNKNOWN_LIFECYCLE = "UNKNOWN_LIFECYCLE" // rule 8
     const val HOST_NOT_BARE = "HOST_NOT_BARE" // rule 9
+    const val DOMAIN_SUFFIX_INVALID = "DOMAIN_SUFFIX_INVALID" // Phase 1 trustedDomainSuffixes
+    const val UNKNOWN_DEFAULT_HEADERS_POLICY = "UNKNOWN_DEFAULT_HEADERS_POLICY" // Phase 1 defaultHeadersPolicy
     const val ICON_RESOURCE_KEY_INVALID = "ICON_RESOURCE_KEY_INVALID" // rule 10
     const val ICON_REMOTE_URL_NOT_HTTPS = "ICON_REMOTE_URL_NOT_HTTPS" // rule 10
     const val ICON_EMPTY = "ICON_EMPTY" // rule 10
@@ -39,9 +41,13 @@ object ValidationCodes {
     const val ENDPOINT_UNKNOWN_FORMAT = "ENDPOINT_UNKNOWN_FORMAT" // rule 14
     const val ENDPOINT_SINGLE_PAGE_UNSUPPORTED = "ENDPOINT_SINGLE_PAGE_UNSUPPORTED" // rule 14
     const val ENDPOINT_ENCRYPTED_READER_INVALID = "ENDPOINT_ENCRYPTED_READER_INVALID" // rule 14
+    const val ENDPOINT_PAGE_START_INVALID = "ENDPOINT_PAGE_START_INVALID" // Phase 1 pageStart
+    const val ENDPOINT_CHALLENGE_MARKER_INVALID = "ENDPOINT_CHALLENGE_MARKER_INVALID" // Phase 1 challengeMarkers
     const val LISTFILTER_UNKNOWN_OP = "LISTFILTER_UNKNOWN_OP" // rule 14
     const val LISTFILTER_UNKNOWN_MODE = "LISTFILTER_UNKNOWN_MODE" // rule 14
     const val UNKNOWN_TRANSFORM = "UNKNOWN_TRANSFORM" // rule 15
+    const val FIELD_REGEX_INVALID = "FIELD_REGEX_INVALID" // Phase 1 regex syntax/length
+    const val FIELD_REGEX_GROUP_INVALID = "FIELD_REGEX_GROUP_INVALID" // Phase 1 regex-extract group
     const val UNKNOWN_DATE_STRATEGY = "UNKNOWN_DATE_STRATEGY" // rule 15
     const val IMAGE_STRATEGY_NOT_ALLOWED = "IMAGE_STRATEGY_NOT_ALLOWED" // rule 15
 
@@ -68,6 +74,9 @@ object ValidationCodes {
     const val FILTER_PARAM_INVALID = "FILTER_PARAM_INVALID" // rule 23
     const val FILTER_PARAM_RESERVED = "FILTER_PARAM_RESERVED" // rule 23
     const val FILTER_PATH_REQUIRES_DEFAULT = "FILTER_PATH_REQUIRES_DEFAULT" // rules 23 & 24
+    const val FILTER_PATH_VISIBLEWHEN_FORBIDDEN = "FILTER_PATH_VISIBLEWHEN_FORBIDDEN" // Phase 1 path visibleWhen
+    const val FILTER_PATH_DELIMITER_UNSAFE = "FILTER_PATH_DELIMITER_UNSAFE" // Phase 1 path delimiter
+    const val FILTER_PLACEHOLDER_DUPLICATE = "FILTER_PLACEHOLDER_DUPLICATE" // Phase 1 duplicate placeholder param
     const val FILTER_APPLIES_TO_EMPTY = "FILTER_APPLIES_TO_EMPTY" // rule 24
     const val FILTER_APPLIES_TO_UNKNOWN_VERB = "FILTER_APPLIES_TO_UNKNOWN_VERB" // rule 24
     const val FILTER_ENDPOINT_MISSING = "FILTER_ENDPOINT_MISSING" // rule 24
@@ -94,6 +103,7 @@ object ValidationCodes {
     const val GENERIC_MISSING_DETAILS = "GENERIC_MISSING_DETAILS" // rule 31
     const val GENERIC_MISSING_PAGES = "GENERIC_MISSING_PAGES" // rule 31
     const val HEADER_NAME_INVALID = "HEADER_NAME_INVALID" // rule 32: RFC field-name token
+    const val HEADER_VALUE_INVALID = "HEADER_VALUE_INVALID" // Phase 1 printable ASCII header values
     const val FORBIDDEN_HEADER = "FORBIDDEN_HEADER" // rule 32a
     const val SECRET_LIKE_HEADER = "SECRET_LIKE_HEADER" // rule 32b
     const val URL_INVALID = "URL_INVALID" // rule 32c

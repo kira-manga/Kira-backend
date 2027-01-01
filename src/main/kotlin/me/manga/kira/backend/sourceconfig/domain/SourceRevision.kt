@@ -21,4 +21,8 @@ data class SourceRevision(
     val notes: String?,
     val createdAt: Instant,
     val publishedAt: Instant?,
+    val minEngineVersion: Int = 1,
+    val requiredCapabilities: List<String> = emptyList(),
+    val sourceSignature: String? = null,
+    val sourceSigningKeyId: String? = null,
 )

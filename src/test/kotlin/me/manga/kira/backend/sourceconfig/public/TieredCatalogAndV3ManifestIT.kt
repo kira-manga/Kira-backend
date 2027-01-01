@@ -1,0 +1,400 @@
+package me.manga.kira.backend.sourceconfig.public
+
+import me.manga.kira.backend.common.Sha256
+import me.manga.kira.backend.config.KiraClientCatalogProperties
+import me.manga.kira.backend.config.KiraClientCatalogProperties.TierVersionBinding
+import me.manga.kira.backend.sourceconfig.InitialSourceCatalogFixtures
+import me.manga.kira.backend.sourceconfig.admin.AbstractAdminSourceIT
+import me.manga.kira.backend.sourceconfig.api.SourceCatalogV3Controller
+import me.manga.kira.backend.sourceconfig.application.ClientCatalogQueryService
+import me.manga.kira.backend.sourceconfig.application.SourceCapabilityAnalyzer
+import me.manga.kira.backend.sourceconfig.application.StoredCatalogPairVerifier
+import me.manga.kira.backend.sourceconfig.domain.PublishedDocumentRepository
+import me.manga.kira.backend.sourceconfig.domain.PublishedSourceCatalogRepository
+import me.manga.kira.backend.sourceconfig.domain.PublishedTierCatalogRepository
+import me.manga.kira.backend.sourceconfig.domain.model.EndpointSpec
+import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogEntry
+import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogFallbackEntry
+import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogManifest
+import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogV3Manifest
+import me.manga.kira.backend.sourceconfig.signing.DocumentSigner
+import me.manga.kira.backend.sourceconfig.signing.SourceCatalogSignatureCodec
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.http.HttpHeaders
+import org.springframework.test.web.servlet.get
+import org.springframework.transaction.PlatformTransactionManager
+import java.security.KeyFactory
+import java.security.PublicKey
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
+import java.time.Instant
+import java.util.Base64
+
+class TieredCatalogAndV3ManifestIT : AbstractAdminSourceIT() {
+
+    @Autowired
+    private lateinit var signer: DocumentSigner
+
+    @Autowired
+    private lateinit var publishedDocumentRepository: PublishedDocumentRepository
+
+    @Autowired
+    private lateinit var publishedSourceCatalogRepository: PublishedSourceCatalogRepository
+
+    @Autowired
+    private lateinit var publishedTierCatalogRepository: PublishedTierCatalogRepository
+
+    @Autowired
+    private lateinit var storedCatalogPairVerifier: StoredCatalogPairVerifier
+
+    @Autowired
+    private lateinit var transactionManager: PlatformTransactionManager
+
+    @Test
+    fun `tiered manifests freeze Tier-2 upgraded sources for Tier-1 without tombstoning and expose signed v3 fallback`() {
+        bootstrapInitialCatalog()
+
+        // 1) After initial Tier-1 bootstrap, both Tier-1 (engineVersion=1) and v3 (engineVersion=2) materialize cleanly.
+        val initialTier1Resp = fetchV3Manifest(engineVersion = 1)
+        val initialV3Resp = fetchV3Manifest(engineVersion = 2)
+        val initialTier1 = servedJson.decodeFromString(SourceCatalogManifest.serializer(), initialTier1Resp.body)
+        val initialV3 = servedJson.decodeFromString(SourceCatalogV3Manifest.serializer(), initialV3Resp.body)
+
+        assertEquals(1, initialTier1.schemaVersion)
+        assertEquals(2, initialV3.schemaVersion)
+        assertEquals(initialTier1.catalogRevision, initialV3.catalogRevision)
+        assertEquals(initialGenericApis, initialTier1.sources.map { it.api })
+        assertEquals(initialGenericApis, initialV3.sources.map { it.api })
+        assertTrue(initialV3.sources.all { it.minEngineVersion == 1 && it.requiredCapabilities.isEmpty() && it.fallback == null })
+        assertVerifiedManifest(initialTier1Resp, initialTier1.catalogRevision, expectedPrevRev = null, expectedPrevChecksum = null)
+        assertVerifiedManifest(initialV3Resp, initialV3.catalogRevision, expectedPrevRev = null, expectedPrevChecksum = null)
+
+        val dilarR1 = initialTier1.sources.first { it.api == "DilarV2" }
+        val teamXR1 = initialTier1.sources.first { it.api == "Team X" }
+        assertEquals(1, dilarR1.sourceRevision)
+        assertEquals(1, teamXR1.sourceRevision)
+
+        // Verify persisted revision capabilities and per-source signature in PostgreSQL.
+        val storedRevisionCountWithSig =
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM source_config_revisions WHERE source_signature IS NOT NULL AND source_signing_key_id IS NOT NULL",
+                Long::class.java,
+            )!!
+        assertTrue(storedRevisionCountWithSig >= 12L, "published generic revisions must persist per-source signatures")
+
+        // 2) Publish DilarV2 r2 using Tier-2 capabilities (trustedDomainSuffixes + imageHeaders + defaultHeadersPolicy="browser")
+        //    AND publish Team X r2 moving domains (olympustaff.com -> fareeqx.com).
+        val bootstrapSources = InitialSourceCatalogFixtures.approvedDocument().sources.associateBy { it.api }
+        val dilarTier2Model =
+            bootstrapSources.getValue("DilarV2").copy(
+                trustedDomainSuffixes = listOf("dilar.tube"),
+                imageHeaders = mapOf("Referer" to "{baseUrl}/"),
+                defaultHeadersPolicy = "browser",
+            )
+        createRevision("DilarV2", dilarTier2Model).andExpect { status { isCreated() } }
+        publish("DilarV2", 2).andExpect { status { isOk() } }
+
+        val tier1AfterDilar = fetchV3Manifest(engineVersion = 1)
+        val v3AfterDilar = fetchV3Manifest(engineVersion = 2)
+        val tier1AfterDilarManifest = servedJson.decodeFromString(SourceCatalogManifest.serializer(), tier1AfterDilar.body)
+        val v3AfterDilarManifest = servedJson.decodeFromString(SourceCatalogV3Manifest.serializer(), v3AfterDilar.body)
+
+        // Verify Team X domain move as a subsequent publish (r2 -> fareeqx.com).
+        val teamXDomainMoveModel =
+            bootstrapSources.getValue("Team X").copy(
+                baseUrl = "https://fareeqx.com",
+                previousHosts = (bootstrapSources.getValue("Team X").previousHosts + "olympustaff.com").distinct(),
+            )
+        createRevision("Team X", teamXDomainMoveModel).andExpect { status { isCreated() } }
+        publish("Team X", 2).andExpect { status { isOk() } }
+
+        val tier1FinalResp = fetchV3Manifest(engineVersion = 1)
+        val v3FinalResp = fetchV3Manifest(engineVersion = 2)
+        val tier1Final = servedJson.decodeFromString(SourceCatalogManifest.serializer(), tier1FinalResp.body)
+        val v3Final = servedJson.decodeFromString(SourceCatalogV3Manifest.serializer(), v3FinalResp.body)
+
+        // Tier-1 strict schemaVersion=1 delivers Team X r2 AND freezes DilarV2 at r1 (NOT omitted, NOT tombstoned!).
+        assertEquals(1, tier1Final.schemaVersion)
+        assertTrue(tier1Final.removedSources.isEmpty(), "upgraded Tier-2 source must NEVER be tombstoned in Tier-1")
+        val tier1TeamX = tier1Final.sources.first { it.api == "Team X" }
+        val tier1Dilar = tier1Final.sources.first { it.api == "DilarV2" }
+        assertEquals(2, tier1TeamX.sourceRevision)
+        assertNotEquals(teamXR1.checksum, tier1TeamX.checksum)
+        assertEquals(1, tier1Dilar.sourceRevision, "Tier-1 must freeze DilarV2 at its highest Tier-1 revision (r1)")
+        assertEquals(dilarR1.checksum, tier1Dilar.checksum)
+        assertEquals("active", tier1Dilar.lifecycle)
+
+        // Unbroken Tier-1 chain across all 3 publishes (NEVER chained to Tier-2's checksum!).
+        assertVerifiedManifest(
+            tier1AfterDilar,
+            tier1AfterDilarManifest.catalogRevision,
+            expectedPrevRev = initialTier1.catalogRevision,
+            expectedPrevChecksum = initialTier1Resp.checksum,
+        )
+        assertVerifiedManifest(
+            tier1FinalResp,
+            tier1Final.catalogRevision,
+            expectedPrevRev = tier1AfterDilarManifest.catalogRevision,
+            expectedPrevChecksum = tier1AfterDilar.checksum,
+        )
+
+        // Catalog v3 (/api/v3/source-config/manifest?engineVersion=2) delivers schemaVersion=2 with capabilities + signed fallback.
+        assertV3FinalState(v3FinalResp, v3Final, v3AfterDilar, v3AfterDilarManifest, initialV3, initialV3Resp, dilarR1)
+        assertV3ConditionalGetAndValidation(v3FinalResp)
+        assertV2RemainsSchemaVersion1()
+    }
+
+    private fun assertV3FinalState(
+        v3FinalResp: ManifestResponse,
+        v3Final: SourceCatalogV3Manifest,
+        v3AfterDilar: ManifestResponse,
+        v3AfterDilarManifest: SourceCatalogV3Manifest,
+        initialV3: SourceCatalogV3Manifest,
+        initialV3Resp: ManifestResponse,
+        dilarR1: SourceCatalogEntry,
+    ) {
+        assertEquals(2, v3Final.schemaVersion)
+        assertEquals(SourceCatalogV3Controller.V3_MANIFEST_CACHE_CONTROL, v3FinalResp.cacheControl)
+        assertVerifiedManifest(
+            v3AfterDilar,
+            v3AfterDilarManifest.catalogRevision,
+            expectedPrevRev = initialV3.catalogRevision,
+            expectedPrevChecksum = initialV3Resp.checksum,
+        )
+        assertVerifiedManifest(
+            v3FinalResp,
+            v3Final.catalogRevision,
+            expectedPrevRev = v3AfterDilarManifest.catalogRevision,
+            expectedPrevChecksum = v3AfterDilar.checksum,
+        )
+        val v3TeamX = v3Final.sources.first { it.api == "Team X" }
+        val v3Dilar = v3Final.sources.first { it.api == "DilarV2" }
+        assertEquals(2, v3TeamX.sourceRevision)
+        assertEquals(1, v3TeamX.minEngineVersion)
+        assertTrue(v3TeamX.requiredCapabilities.isEmpty())
+        assertNull(v3TeamX.fallback)
+
+        assertEquals(2, v3Dilar.sourceRevision)
+        assertEquals(2, v3Dilar.minEngineVersion)
+        assertEquals(
+            listOf(
+                SourceCapabilityAnalyzer.CAP_FIELD_DEFAULT_HEADERS_POLICY,
+                SourceCapabilityAnalyzer.CAP_FIELD_IMAGE_HEADERS,
+                SourceCapabilityAnalyzer.CAP_FIELD_TRUSTED_DOMAIN_SUFFIXES,
+            ),
+            v3Dilar.requiredCapabilities,
+        )
+        val fallback = requireNotNull(v3Dilar.fallback)
+        assertEquals(1, fallback.sourceRevision)
+        assertEquals(1, fallback.minEngineVersion)
+        assertEquals(dilarR1.checksum, fallback.checksum)
+        assertEquals(dilarR1.sourceSignature, fallback.sourceSignature)
+        assertFallbackArtifactVerifies(fallback)
+    }
+
+    private fun assertFallbackArtifactVerifies(fallback: SourceCatalogFallbackEntry) {
+        val dilarR1Body =
+            mockMvc.get("/api/v3/source-config/sources/DilarV2/revisions/1")
+                .andExpect { status { isOk() } }
+                .andReturn().response.contentAsString
+        assertEquals(fallback.checksum, Sha256.hexUtf8(dilarR1Body))
+        assertTrue(
+            verify(
+                publicKey(fallback.sourceSigningKeyId),
+                SourceCatalogSignatureCodec.sourcePayload("DilarV2", 1, fallback.checksum, dilarR1Body),
+                fallback.sourceSignature,
+            ),
+        )
+    }
+
+    private fun assertV3ConditionalGetAndValidation(v3FinalResp: ManifestResponse) {
+        mockMvc.get("/api/v3/source-config/manifest") {
+            param("engineVersion", "2")
+            header(HttpHeaders.IF_NONE_MATCH, v3FinalResp.etag)
+        }.andExpect {
+            status { isNotModified() }
+            content { string("") }
+        }
+        mockMvc.get("/api/v3/source-config/manifest") {
+            param("engineVersion", "2")
+            header(HttpHeaders.IF_NONE_MATCH, "W/${v3FinalResp.etag}")
+        }.andExpect {
+            status { isNotModified() }
+            content { string("") }
+        }
+        for (bad in listOf("0", "-1", "abc", "101")) {
+            mockMvc.get("/api/v3/source-config/manifest") {
+                param("engineVersion", bad)
+            }.andExpect {
+                status { isBadRequest() }
+                jsonPath("$.code") { value("INVALID_ENGINE_VERSION") }
+            }
+        }
+    }
+
+    private fun assertV2RemainsSchemaVersion1() {
+        val v2Body =
+            mockMvc.get("/api/v2/source-config/manifest")
+                .andExpect { status { isOk() } }
+                .andReturn().response.contentAsString
+        val v2Manifest = servedJson.decodeFromString(SourceCatalogManifest.serializer(), v2Body)
+        assertEquals(1, v2Manifest.schemaVersion)
+    }
+
+    @Test
+    fun `app versions 1_0_5 and 1_0_6 mapped via tierVersions receive signed Tier-1 manifest with unbroken chain across 3 publishes`() {
+        val routedQueryService =
+            ClientCatalogQueryService(
+                config =
+                KiraClientCatalogProperties(
+                    enabled = false,
+                    tierVersions =
+                    listOf(
+                        TierVersionBinding(appVersion = "1.0.5", engineTier = 1),
+                        TierVersionBinding(appVersion = "1.0.6", engineTier = 1),
+                    ),
+                ),
+                documents = publishedDocumentRepository,
+                catalogs = publishedSourceCatalogRepository,
+                verifier = storedCatalogPairVerifier,
+                transactionManager = transactionManager,
+                tierCatalogs = publishedTierCatalogRepository,
+            )
+
+        // Publish 1: initial Tier-1 bootstrap.
+        bootstrapInitialCatalog()
+        val m1 = requireNotNull(routedQueryService.manifestForClient(listOf("1.0.6")))
+        val m1For105 = requireNotNull(routedQueryService.manifestForClient(listOf("1.0.5")))
+        assertEquals(m1.checksum, m1For105.checksum)
+        assertEquals(1, m1.schemaVersion)
+        assertNull(m1.previousCatalogRevision)
+        assertNull(m1.previousCatalogChecksum)
+
+        // Publish 2: DilarV2 moves to Tier-2 (dilar-ecies-v16 on custom HTTPS origin).
+        val bootstrapSources = InitialSourceCatalogFixtures.approvedDocument().sources.associateBy { it.api }
+        val dilarEncrypted =
+            bootstrapSources.getValue("DilarV2").copy(
+                baseUrl = "https://mirror.dilar.example",
+                usesCapturedHeaders = false,
+                headers = emptyMap(),
+                endpoints =
+                bootstrapSources.getValue("DilarV2").endpoints +
+                    (
+                        "pages" to
+                            EndpointSpec(
+                                url = "{baseUrl}/api/chapters/{chapterId}",
+                                format = "dilar-ecies-v16",
+                                root = "pages",
+                            )
+                        ),
+            )
+        createRevision("DilarV2", dilarEncrypted).andExpect { status { isCreated() } }
+        publish("DilarV2", 2).andExpect { status { isOk() } }
+
+        routedQueryService.invalidateCache()
+        val m2 = requireNotNull(routedQueryService.manifestForClient(listOf("1.0.6")))
+        assertEquals(1, m2.schemaVersion)
+        assertEquals(m1.catalogRevision, m2.previousCatalogRevision, "chainAdvances() must link directly to Tier-1 rev 1")
+        assertEquals(m1.checksum, m2.previousCatalogChecksum, "chainAdvances() must link directly to Tier-1 rev 1 checksum")
+        val m2Parsed = servedJson.decodeFromString(SourceCatalogManifest.serializer(), m2.manifestJson)
+        assertEquals(1, m2Parsed.sources.first { it.api == "DilarV2" }.sourceRevision)
+        assertTrue(m2Parsed.removedSources.isEmpty())
+
+        // Publish 3: Team X domain migration (olympustaff.com -> fareeqx.com).
+        val teamXMove =
+            bootstrapSources.getValue("Team X").copy(
+                baseUrl = "https://fareeqx.com",
+                previousHosts = (bootstrapSources.getValue("Team X").previousHosts + "olympustaff.com").distinct(),
+            )
+        createRevision("Team X", teamXMove).andExpect { status { isCreated() } }
+        publish("Team X", 2).andExpect { status { isOk() } }
+
+        routedQueryService.invalidateCache()
+        val m3 = requireNotNull(routedQueryService.manifestForClient(listOf("1.0.6")))
+        assertEquals(1, m3.schemaVersion)
+        assertEquals(m2.catalogRevision, m3.previousCatalogRevision, "chainAdvances() must link directly to Tier-1 rev 2")
+        assertEquals(m2.checksum, m3.previousCatalogChecksum, "chainAdvances() must link directly to Tier-1 rev 2 checksum")
+        val m3Parsed = servedJson.decodeFromString(SourceCatalogManifest.serializer(), m3.manifestJson)
+        assertEquals(2, m3Parsed.sources.first { it.api == "Team X" }.sourceRevision)
+        assertEquals(1, m3Parsed.sources.first { it.api == "DilarV2" }.sourceRevision)
+
+        // Confirm Tier-1 checksums are distinct from Tier-2 checksums once Tier-2 diverges.
+        val tier2Latest = requireNotNull(publishedTierCatalogRepository.findLatestForTier(2))
+        assertEquals(m3.catalogRevision, tier2Latest.catalogRevision)
+        assertNotEquals(m3.checksum, tier2Latest.manifestChecksum)
+        assertNotEquals(m3.previousCatalogChecksum, tier2Latest.previousCatalogChecksum)
+    }
+
+    private fun fetchV3Manifest(engineVersion: Int): ManifestResponse {
+        val response =
+            mockMvc.get("/api/v3/source-config/manifest") {
+                param("engineVersion", engineVersion.toString())
+            }.andExpect {
+                status { isOk() }
+                header { string("X-Config-Signature-Format", SourceCatalogSignatureCodec.MANIFEST_FORMAT) }
+                header { string("X-Config-Signature-Algorithm", "Ed25519") }
+                header { string(HttpHeaders.CACHE_CONTROL, SourceCatalogV3Controller.V3_MANIFEST_CACHE_CONTROL) }
+            }.andReturn().response
+        return ManifestResponse(
+            body = response.contentAsString,
+            etag = requireNotNull(response.getHeader(HttpHeaders.ETAG)),
+            cacheControl = requireNotNull(response.getHeader(HttpHeaders.CACHE_CONTROL)),
+            checksum = requireNotNull(response.getHeader("X-Config-Checksum")),
+            keyId = requireNotNull(response.getHeader("X-Config-Signing-Key-Id")),
+            signature = requireNotNull(response.getHeader("X-Config-Signature")),
+            previousRevision = response.getHeader("X-Config-Previous-Revision")?.toLong(),
+            previousChecksum = response.getHeader("X-Config-Previous-Checksum"),
+            createdAt = Instant.parse(requireNotNull(response.getHeader("X-Config-Created-At"))),
+        )
+    }
+
+    private fun assertVerifiedManifest(
+        response: ManifestResponse,
+        catalogRevision: Long,
+        expectedPrevRev: Long?,
+        expectedPrevChecksum: String?,
+    ) {
+        assertEquals(Sha256.hexUtf8(response.body), response.checksum)
+        assertEquals(expectedPrevRev, response.previousRevision)
+        assertEquals(expectedPrevChecksum, response.previousChecksum)
+        val payload =
+            SourceCatalogSignatureCodec.manifestPayload(
+                catalogRevision = catalogRevision,
+                previousCatalogRevision = response.previousRevision,
+                previousCatalogChecksum = response.previousChecksum,
+                checksum = response.checksum,
+                createdAt = response.createdAt,
+                manifestJson = response.body,
+            )
+        assertTrue(verify(publicKey(response.keyId), payload, response.signature), "manifest Ed25519 signature must verify")
+    }
+
+    private fun publicKey(keyId: String): PublicKey = KeyFactory
+        .getInstance("Ed25519")
+        .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(requireNotNull(signer.publicKeys()[keyId]))))
+
+    private fun verify(publicKey: PublicKey, payload: ByteArray, signatureBase64: String): Boolean = Signature
+        .getInstance("Ed25519")
+        .run {
+            initVerify(publicKey)
+            update(payload)
+            verify(Base64.getDecoder().decode(signatureBase64))
+        }
+
+    private data class ManifestResponse(
+        val body: String,
+        val etag: String,
+        val cacheControl: String,
+        val checksum: String,
+        val keyId: String,
+        val signature: String,
+        val previousRevision: Long?,
+        val previousChecksum: String?,
+        val createdAt: Instant,
+    )
+}

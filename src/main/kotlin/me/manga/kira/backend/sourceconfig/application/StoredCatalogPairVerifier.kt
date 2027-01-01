@@ -6,6 +6,7 @@ import me.manga.kira.backend.config.KiraClientCatalogProperties.SnapshotPin
 import me.manga.kira.backend.sourceconfig.domain.PublishedCatalogMember
 import me.manga.kira.backend.sourceconfig.domain.PublishedDocument
 import me.manga.kira.backend.sourceconfig.domain.PublishedSourceCatalog
+import me.manga.kira.backend.sourceconfig.domain.PublishedTierCatalog
 import me.manga.kira.backend.sourceconfig.signing.DocumentSignatureCodec
 import me.manga.kira.backend.sourceconfig.signing.DocumentSigner
 import me.manga.kira.backend.sourceconfig.signing.DocumentSigningInput
@@ -109,6 +110,30 @@ class StoredCatalogPairVerifier(private val signer: DocumentSigner) {
             entry.sourceSigningKeyId,
             entry.sourceSignature,
             SourceCatalogSignatureCodec.sourcePayload(artifact.api, artifact.sourceRevision, artifact.checksum, artifact.canonicalJson),
+        )
+    }
+
+    /** Verify a stored tiered catalog manifest's checksum, schema version, chain, and Ed25519 signature. */
+    internal fun verifyTierCatalog(tierCatalog: PublishedTierCatalog, expectedSchemaVersion: Int? = null) {
+        check(tierCatalog.engineTier >= 1 && tierCatalog.catalogRevision > 0)
+        check(tierCatalog.schemaVersion in setOf(1, 2))
+        if (expectedSchemaVersion != null) {
+            check(tierCatalog.schemaVersion == expectedSchemaVersion)
+        }
+        check(HASH.matches(tierCatalog.manifestChecksum) && tierCatalog.manifestChecksum == Sha256.hexUtf8(tierCatalog.manifestJson))
+        checkChain(tierCatalog.catalogRevision, tierCatalog.previousCatalogRevision, tierCatalog.previousCatalogChecksum)
+        verifySignature(
+            signer.verificationPublicKeys(),
+            tierCatalog.signingKeyId,
+            tierCatalog.signatureBase64,
+            SourceCatalogSignatureCodec.manifestPayload(
+                catalogRevision = tierCatalog.catalogRevision,
+                previousCatalogRevision = tierCatalog.previousCatalogRevision,
+                previousCatalogChecksum = tierCatalog.previousCatalogChecksum,
+                checksum = tierCatalog.manifestChecksum,
+                createdAt = tierCatalog.generatedAt,
+                manifestJson = tierCatalog.manifestJson,
+            ),
         )
     }
 

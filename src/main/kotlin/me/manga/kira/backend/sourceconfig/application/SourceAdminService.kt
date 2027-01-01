@@ -30,6 +30,8 @@ import me.manga.kira.backend.sourceconfig.domain.ValidationResultRepository
 import me.manga.kira.backend.sourceconfig.domain.model.SourceConfig
 import me.manga.kira.backend.sourceconfig.domain.model.SourceConfigDocument
 import me.manga.kira.backend.sourceconfig.parsing.SourceConfigParser
+import me.manga.kira.backend.sourceconfig.signing.DocumentSigner
+import me.manga.kira.backend.sourceconfig.signing.SourceCatalogSignatureCodec
 import me.manga.kira.backend.sourceconfig.validation.SourceConfigValidator
 import me.manga.kira.backend.sourceconfig.validation.ValidationResult
 import org.springframework.dao.DataIntegrityViolationException
@@ -62,6 +64,7 @@ class SourceAdminService(
     private val audit: AuditService,
     private val clock: Clock,
     private val metrics: KiraMetrics,
+    private val documentSigner: DocumentSigner? = null,
 ) {
 
     // --- Authoring (create + revisions) -------------------------------------------------------------
@@ -369,6 +372,9 @@ class SourceAdminService(
         val source = revisions.findBySourceAndNumber(head.id, toRevision) ?: throw RevisionNotFoundException(api, toRevision)
 
         val newNumber = revisions.nextRevisionNumber(head.id)
+        val modelForCapabilities = decodeStored(source)
+        val capabilities = SourceCapabilityAnalyzer.analyze(modelForCapabilities)
+        val signature = signSourceRevision(head.api, newNumber, source.checksum, source.configCanonicalJson)
         val copied =
             revisions.create(
                 NewRevision(
@@ -380,6 +386,10 @@ class SourceAdminService(
                     status = RevisionStatus.DRAFT,
                     createdBy = actorId,
                     notes = "rollback to r$toRevision (new r$newNumber)",
+                    minEngineVersion = capabilities.minEngineVersion,
+                    requiredCapabilities = capabilities.requiredCapabilities,
+                    sourceSignature = signature?.signatureBase64,
+                    sourceSigningKeyId = signature?.keyId,
                 ),
             )
         val model = decodeStored(copied)
@@ -505,19 +515,35 @@ class SourceAdminService(
         // kcj-1 default-omission renders as an ABSENT key; normalize defensively.
         val neutral = model.copy(lifecycle = "active")
         val canonical = SourceConfigParser.canonicalSource(neutral)
+        val checksum = CanonicalJson.checksum(canonical)
+        val capabilities = SourceCapabilityAnalyzer.analyze(neutral)
+        val signature = signSourceRevision(neutral.api, number, checksum, canonical)
         return revisions.create(
             NewRevision(
                 sourceConfigId = sourceConfigId,
                 revisionNumber = number,
                 configCanonicalJson = canonical,
-                checksum = CanonicalJson.checksum(canonical),
+                checksum = checksum,
                 canonVersion = CanonicalJson.CANON_VERSION,
                 status = RevisionStatus.DRAFT,
                 createdBy = actorId,
                 notes = notes,
+                minEngineVersion = capabilities.minEngineVersion,
+                requiredCapabilities = capabilities.requiredCapabilities,
+                sourceSignature = signature?.signatureBase64,
+                sourceSigningKeyId = signature?.keyId,
             ),
         )
     }
+
+    private fun signSourceRevision(api: String, revisionNumber: Int, checksum: String, canonicalJson: String) = documentSigner?.signDetached(
+        SourceCatalogSignatureCodec.sourcePayload(
+            api = api,
+            sourceRevision = revisionNumber,
+            checksum = checksum,
+            canonicalJson = canonicalJson,
+        ),
+    )
 
     /** Validate a stanza (errors + warnings) via a single-source candidate document, and store it. */
     private fun validateAndStore(revisionId: UUID, model: SourceConfig): ValidationResult {

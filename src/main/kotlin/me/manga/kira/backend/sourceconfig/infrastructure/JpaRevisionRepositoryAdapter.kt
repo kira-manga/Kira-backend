@@ -1,5 +1,8 @@
 package me.manga.kira.backend.sourceconfig.infrastructure
 
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import me.manga.kira.backend.common.CanonicalJson
 import me.manga.kira.backend.sourceconfig.domain.HistoryWindow
 import me.manga.kira.backend.sourceconfig.domain.NewRevision
 import me.manga.kira.backend.sourceconfig.domain.RevisionRepository
@@ -16,8 +19,8 @@ import java.util.UUID
 /**
  * Adapts [SpringDataRevisionRepository] to the pure-Kotlin [RevisionRepository] port (PLAN §2).
  * Detail reads return immutable content; history reads project only bounded metadata. The adapter
- * flips only the status column (never rewrites content). [nextRevisionNumber] is `max+1` — correct only because the
- * caller holds the source head `FOR UPDATE` lock, which serializes concurrent creations (PLAN §5).
+ * flips only the status column (never rewrites content). [nextRevisionNumber] is `max+1` — correct
+ * only because the caller holds the source head `FOR UPDATE` lock, which serializes concurrent creations (PLAN §5).
  */
 @Repository
 class JpaRevisionRepositoryAdapter(private val jpa: SpringDataRevisionRepository, private val jdbcTemplate: JdbcTemplate) : RevisionRepository {
@@ -38,6 +41,10 @@ class JpaRevisionRepositoryAdapter(private val jpa: SpringDataRevisionRepository
                 status = spec.status,
                 createdBy = spec.createdBy,
                 notes = spec.notes,
+                minEngineVersion = spec.minEngineVersion,
+                requiredCapabilities = encodeCapabilities(spec.requiredCapabilities),
+                sourceSignature = spec.sourceSignature,
+                sourceSigningKeyId = spec.sourceSigningKeyId,
             )
         return jpa.save(entity).toDomain()
     }
@@ -67,6 +74,31 @@ class JpaRevisionRepositoryAdapter(private val jpa: SpringDataRevisionRepository
 
     override fun markPublished(revisionId: UUID, publishedAt: Instant) = jpa.markPublished(revisionId, publishedAt)
 
+    override fun findHighestPublishedCompatibleRevision(sourceConfigId: UUID, maxEngineVersion: Int): SourceRevision? = jdbcTemplate
+        .query(
+            """
+            SELECT id, source_config_id, revision_number, config_canonical_json, checksum, canon_version,
+                   status, created_by, notes, created_at, published_at, min_engine_version,
+                   required_capabilities::text AS required_capabilities, source_signature, source_signing_key_id
+            FROM source_config_revisions
+            WHERE source_config_id = ? AND published_at IS NOT NULL AND min_engine_version <= ?
+            ORDER BY revision_number DESC
+            LIMIT 1
+            """.trimIndent(),
+            REVISION_MAPPER,
+            sourceConfigId,
+            maxEngineVersion,
+        ).firstOrNull()
+
+    override fun updateSourceSignature(revisionId: UUID, signingKeyId: String, signatureBase64: String) {
+        jdbcTemplate.update(
+            "UPDATE source_config_revisions SET source_signing_key_id = ?, source_signature = ? WHERE id = ?",
+            signingKeyId,
+            signatureBase64,
+            revisionId,
+        )
+    }
+
     private fun SourceConfigRevisionEntity.toDomain(): SourceRevision = SourceRevision(
         id = requireNotNull(id) { "persisted SourceConfigRevisionEntity must have an id" },
         sourceConfigId = requireNotNull(sourceConfigId),
@@ -79,9 +111,23 @@ class JpaRevisionRepositoryAdapter(private val jpa: SpringDataRevisionRepository
         notes = notes,
         createdAt = createdAt,
         publishedAt = publishedAt,
+        minEngineVersion = minEngineVersion,
+        requiredCapabilities = decodeCapabilities(requiredCapabilities),
+        sourceSignature = sourceSignature,
+        sourceSigningKeyId = sourceSigningKeyId,
     )
 
     private companion object {
+        val CAPABILITIES_SERIALIZER = ListSerializer(String.serializer())
+
+        fun encodeCapabilities(capabilities: List<String>): String = CanonicalJson.json.encodeToString(CAPABILITIES_SERIALIZER, capabilities)
+
+        fun decodeCapabilities(raw: String?): List<String> = if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            CanonicalJson.json.decodeFromString(CAPABILITIES_SERIALIZER, raw)
+        }
+
         val SUMMARY_MAPPER =
             RowMapper { rs, _ ->
                 SourceRevisionSummary(
@@ -92,6 +138,27 @@ class JpaRevisionRepositoryAdapter(private val jpa: SpringDataRevisionRepository
                     createdAt = rs.getObject("created_at", OffsetDateTime::class.java).toInstant(),
                     publishedAt = rs.getObject("published_at", OffsetDateTime::class.java)?.toInstant(),
                     valid = rs.getObject("valid", Boolean::class.javaObjectType),
+                )
+            }
+
+        val REVISION_MAPPER =
+            RowMapper { rs, _ ->
+                SourceRevision(
+                    id = rs.getObject("id", UUID::class.java),
+                    sourceConfigId = rs.getObject("source_config_id", UUID::class.java),
+                    revisionNumber = rs.getInt("revision_number"),
+                    configCanonicalJson = rs.getString("config_canonical_json"),
+                    checksum = rs.getString("checksum"),
+                    canonVersion = rs.getString("canon_version"),
+                    status = RevisionStatus.fromWire(rs.getString("status")),
+                    createdBy = rs.getObject("created_by", UUID::class.java),
+                    notes = rs.getString("notes"),
+                    createdAt = rs.getObject("created_at", OffsetDateTime::class.java).toInstant(),
+                    publishedAt = rs.getObject("published_at", OffsetDateTime::class.java)?.toInstant(),
+                    minEngineVersion = rs.getInt("min_engine_version"),
+                    requiredCapabilities = decodeCapabilities(rs.getString("required_capabilities")),
+                    sourceSignature = rs.getString("source_signature"),
+                    sourceSigningKeyId = rs.getString("source_signing_key_id"),
                 )
             }
     }

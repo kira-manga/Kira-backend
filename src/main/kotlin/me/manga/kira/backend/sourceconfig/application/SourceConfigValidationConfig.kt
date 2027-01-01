@@ -27,6 +27,6 @@ class SourceConfigValidationConfig {
 
     companion object {
         /** Identifies changed rules for stored findings; must fit the existing rules_version varchar(32). */
-        const val RULES_VERSION = "schema1/rules-2026.10-decl"
+        const val RULES_VERSION = "schema1/rules-2026.11-p1"
     }
 }

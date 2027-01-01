@@ -48,6 +48,15 @@ interface RevisionRepository {
      * [markSuperseded] so `uq_one_published_per_source` is never momentarily violated.
      */
     fun markPublished(revisionId: UUID, publishedAt: Instant)
+
+    /**
+     * Return the highest previously published revision for [sourceConfigId] whose `min_engine_version`
+     * is `<= maxEngineVersion` (ordered by `revision_number DESC`). Drafts are excluded (`published_at IS NOT NULL`).
+     */
+    fun findHighestPublishedCompatibleRevision(sourceConfigId: UUID, maxEngineVersion: Int): SourceRevision?
+
+    /** Persist an immutable Ed25519 signature for a revision (backfill or key-rotation refresh). */
+    fun updateSourceSignature(revisionId: UUID, signingKeyId: String, signatureBase64: String)
 }
 
 /** The fields needed to insert a `source_config_revisions` row (PLAN §5). */
@@ -60,4 +69,8 @@ data class NewRevision(
     val status: RevisionStatus,
     val createdBy: UUID,
     val notes: String?,
+    val minEngineVersion: Int = 1,
+    val requiredCapabilities: List<String> = emptyList(),
+    val sourceSignature: String? = null,
+    val sourceSigningKeyId: String? = null,
 )

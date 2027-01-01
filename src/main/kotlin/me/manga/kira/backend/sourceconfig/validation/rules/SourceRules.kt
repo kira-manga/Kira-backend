@@ -9,9 +9,11 @@ import me.manga.kira.backend.sourceconfig.validation.sourcePath
 /**
  * Core per-source rules that apply to **every engine**: identity (PLAN §8 rules 3–6), the
  * generic-only pagination-type check (rule 12), and the public-config secret-safety rules — headers
- * (rule 32a/b) + top-level URL values (rule 32c). Pure.
+ * (rule 32a/b) + Phase 1 imageHeaders/defaultHeadersPolicy + top-level URL values (rule 32c). Pure.
  */
 object SourceRules {
+
+    private val SUPPORTED_DEFAULT_HEADER_POLICIES = setOf("none", "browser")
 
     fun check(source: SourceConfig, ctx: RuleContext, findings: Findings) {
         val base = sourcePath(source.api)
@@ -47,8 +49,16 @@ object SourceRules {
             )
         }
 
-        // Rule 32a/b — header safety (all engines: headers are served publicly for any engine).
-        checkHeaders(source, ctx, findings, base)
+        // Rule 32a/b + Phase 1 — header safety (all engines: headers are served publicly for any engine).
+        checkHeaderMap(source.headers, ctx, findings, "$base.headers")
+        checkHeaderMap(source.imageHeaders, ctx, findings, "$base.imageHeaders")
+        if (source.defaultHeadersPolicy !in SUPPORTED_DEFAULT_HEADER_POLICIES) {
+            findings.error(
+                ValidationCodes.UNKNOWN_DEFAULT_HEADERS_POLICY,
+                "$base.defaultHeadersPolicy",
+                "unknown defaultHeadersPolicy '${source.defaultHeadersPolicy}' (expected 'none' or 'browser').",
+            )
+        }
 
         // Rule 32c — top-level URL values (all engines). Endpoint URL templates are exempt (rule 14).
         UrlSafety.check(source.baseUrl, "$base.baseUrl", findings)
@@ -57,22 +67,20 @@ object SourceRules {
         }
     }
 
-    private fun isKnownEngine(engine: String): Boolean = engine == "generic" || engine == "legacy" || engine.startsWith("kotlin:")
-
-    private fun checkHeaders(source: SourceConfig, ctx: RuleContext, findings: Findings, base: String) {
-        for ((name, value) in source.headers) {
+    internal fun checkHeaderMap(headers: Map<String, String>, ctx: RuleContext, findings: Findings, path: String) {
+        for ((name, value) in headers) {
             when (HeaderNamePolicy.classify(name)) {
                 HeaderNamePolicy.Kind.INVALID ->
                     findings.error(
                         ValidationCodes.HEADER_NAME_INVALID,
-                        "$base.headers",
+                        path,
                         "header names must be non-blank RFC HTTP field-name tokens without surrounding whitespace.",
                     )
 
                 HeaderNamePolicy.Kind.FORBIDDEN ->
                     findings.error(
                         ValidationCodes.FORBIDDEN_HEADER,
-                        "$base.headers[$name]",
+                        "$path[$name]",
                         "header '$name' is never allowed in a published config.",
                     )
 
@@ -81,13 +89,23 @@ object SourceRules {
                         // Static placeholders only; never echo the value (PLAN §6 log-hygiene).
                         findings.error(
                             ValidationCodes.SECRET_LIKE_HEADER,
-                            "$base.headers[$name]",
+                            "$path[$name]",
                             "header '$name' looks credential-like; its value is not on the public-placeholder allowlist.",
                         )
                     }
 
                 HeaderNamePolicy.Kind.PUBLIC -> Unit
             }
+            if (!HeaderNamePolicy.isValidHeaderValue(value)) {
+                val valuePath = if (HeaderNamePolicy.classify(name) == HeaderNamePolicy.Kind.INVALID) path else "$path[$name]"
+                findings.error(
+                    ValidationCodes.HEADER_VALUE_INVALID,
+                    valuePath,
+                    "header value must contain only printable ASCII characters.",
+                )
+            }
         }
     }
+
+    private fun isKnownEngine(engine: String): Boolean = engine == "generic" || engine == "legacy" || engine.startsWith("kotlin:")
 }

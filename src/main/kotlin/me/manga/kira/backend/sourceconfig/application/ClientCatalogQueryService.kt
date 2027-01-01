@@ -1,5 +1,6 @@
 package me.manga.kira.backend.sourceconfig.application
 
+import me.manga.kira.backend.common.CanonicalJson
 import me.manga.kira.backend.common.exception.BadRequestException
 import me.manga.kira.backend.common.exception.ServiceUnavailableException
 import me.manga.kira.backend.config.KiraClientCatalogProperties
@@ -8,6 +9,10 @@ import me.manga.kira.backend.sourceconfig.domain.PublishedDocument
 import me.manga.kira.backend.sourceconfig.domain.PublishedDocumentRepository
 import me.manga.kira.backend.sourceconfig.domain.PublishedSourceCatalog
 import me.manga.kira.backend.sourceconfig.domain.PublishedSourceCatalogRepository
+import me.manga.kira.backend.sourceconfig.domain.PublishedTierCatalog
+import me.manga.kira.backend.sourceconfig.domain.PublishedTierCatalogRepository
+import me.manga.kira.backend.sourceconfig.signing.DocumentSignatureCodec
+import me.manga.kira.backend.sourceconfig.signing.SourceCatalogSignatureCodec
 import org.springframework.context.annotation.Lazy
 import org.springframework.stereotype.Service
 import org.springframework.transaction.PlatformTransactionManager
@@ -15,8 +20,9 @@ import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.event.TransactionPhase
 import org.springframework.transaction.event.TransactionalEventListener
 import org.springframework.transaction.support.TransactionTemplate
+import java.util.UUID
 
-/** Client-only reads with bounded in-memory caching of verified immutable catalog pairs. */
+/** Client-only reads with bounded in-memory caching of verified immutable catalog pairs and tier manifests. */
 @Service
 @Lazy(false)
 class ClientCatalogQueryService(
@@ -25,6 +31,7 @@ class ClientCatalogQueryService(
     private val catalogs: PublishedSourceCatalogRepository,
     private val verifier: StoredCatalogPairVerifier,
     transactionManager: PlatformTransactionManager? = null,
+    private val tierCatalogs: PublishedTierCatalogRepository? = null,
 ) {
     private val selection = ClientCatalogSelection(config)
     private val readOnlyTransactions = transactionManager?.let {
@@ -38,6 +45,8 @@ class ClientCatalogQueryService(
     private val verifiedKeyByRevision = lruMap<Long, VerifiedCatalogKey>(MAX_CACHE_ENTRIES)
     private val cachedDocumentsByRevision = lruMap<Long, PublishedDocument>(MAX_CACHE_ENTRIES)
     private val cachedManifestsByRevision = lruMap<Long, PublishedSourceCatalog>(MAX_CACHE_ENTRIES)
+    private val verifiedTierManifests = lruMap<VerifiedTierKey, PublishedSourceCatalog>(MAX_CACHE_ENTRIES)
+    private val verifiedTierKeyByTierAndRevision = lruMap<Pair<Int, Long>, VerifiedTierKey>(MAX_CACHE_ENTRIES)
 
     fun documentForClient(appVersions: List<String>?): PublishedDocument? {
         if (selection.enabled) return selectedPair(appVersions).document
@@ -51,15 +60,32 @@ class ClientCatalogQueryService(
         latestDocumentUnverified()
     }
 
-    fun manifestForClient(appVersions: List<String>?): PublishedSourceCatalog? = if (selection.enabled) {
-        selectedPair(appVersions).manifest
-    } else {
-        latestManifestUnverified()
+    fun manifestForClient(appVersions: List<String>?): PublishedSourceCatalog? {
+        val routedTier = selection.tierFor(appVersions)
+        if (routedTier != null) {
+            return selectedTierManifest(routedTier)
+        }
+        return if (selection.enabled) {
+            selectedPair(appVersions).manifest
+        } else {
+            latestManifestUnverified()
+        }
     }
 
     /** Startup reads every configured pin and the current pointer in one snapshot, then verifies signatures outside DB. */
     fun validateStartup() {
-        if (!selection.enabled) return
+        if (!selection.enabled) {
+            if (selection.hasTierVersions && tierCatalogs != null) {
+                guarded {
+                    val existingTier1 = readOnlyRepeatableRead { tierCatalogs.findLatestForTier(SourceCapabilityAnalyzer.ENGINE_TIER_1) }
+                    if (existingTier1 != null) {
+                        verifier.verifyTierCatalog(existingTier1, expectedSchemaVersion = DocumentAssemblyService.CATALOG_SCHEMA_VERSION)
+                        putVerifiedTierManifest(existingTier1)
+                    }
+                }
+            }
+            return
+        }
         guarded {
             val loaded = readOnlyRepeatableRead {
                 val pointer = validatedPointer()
@@ -81,6 +107,8 @@ class ClientCatalogQueryService(
         verifiedKeyByRevision.clear()
         cachedDocumentsByRevision.clear()
         cachedManifestsByRevision.clear()
+        verifiedTierManifests.clear()
+        verifiedTierKeyByTierAndRevision.clear()
     }
 
     /** Refresh cache state cleanly after a new catalog revision commits; older immutable revisions stay warm. */
@@ -90,6 +118,39 @@ class ClientCatalogQueryService(
         if (existingKey != null) verifiedPairs.remove(existingKey)
         cachedDocumentsByRevision.remove(event.revision)
         cachedManifestsByRevision.remove(event.revision)
+        val tierKey = verifiedTierKeyByTierAndRevision.remove(SourceCapabilityAnalyzer.ENGINE_TIER_1 to event.revision)
+        if (tierKey != null) verifiedTierManifests.remove(tierKey)
+    }
+
+    private fun selectedTierManifest(engineTier: Int): PublishedSourceCatalog? {
+        val repo = tierCatalogs ?: throw ServiceUnavailableException(
+            "signed client catalog is unavailable.",
+            code = "CLIENT_CATALOG_UNAVAILABLE",
+        )
+        return guarded {
+            val resolved = readOnlyRepeatableRead {
+                val pointer = documents.latestPointer() ?: return@readOnlyRepeatableRead ResolvedTierManifest.None
+                val cached = cachedVerifiedTierManifest(engineTier, pointer)
+                if (cached != null) {
+                    ResolvedTierManifest.Cached(cached)
+                } else {
+                    val loaded = repo.findByTierAndRevision(engineTier, pointer) ?: repo.findLatestForTier(engineTier)
+                    if (loaded == null) ResolvedTierManifest.Missing else ResolvedTierManifest.Loaded(loaded)
+                }
+            }
+            when (resolved) {
+                ResolvedTierManifest.None -> null
+
+                ResolvedTierManifest.Missing -> error("tier $engineTier catalog is missing")
+
+                is ResolvedTierManifest.Cached -> resolved.manifest
+
+                is ResolvedTierManifest.Loaded -> {
+                    verifier.verifyTierCatalog(resolved.tierCatalog, expectedSchemaVersion = DocumentAssemblyService.CATALOG_SCHEMA_VERSION)
+                    putVerifiedTierManifest(resolved.tierCatalog)
+                }
+            }
+        }
     }
 
     private fun selectedPair(appVersions: List<String>?): StoredCatalogPair = guarded {
@@ -149,6 +210,40 @@ class ClientCatalogQueryService(
         verifiedKeyByRevision[pair.document.documentRevision] = key
     }
 
+    private fun cachedVerifiedTierManifest(engineTier: Int, revision: Long): PublishedSourceCatalog? = synchronized(cacheLock) {
+        val key = verifiedTierKeyByTierAndRevision[engineTier to revision] ?: return null
+        verifiedTierManifests[key]
+    }
+
+    private fun putVerifiedTierManifest(tierCatalog: PublishedTierCatalog): PublishedSourceCatalog {
+        val view = tierCatalog.toPublishedSourceCatalog()
+        synchronized(cacheLock) {
+            val key = VerifiedTierKey(tierCatalog.engineTier, tierCatalog.catalogRevision, tierCatalog.manifestChecksum)
+            verifiedTierManifests[key] = view
+            verifiedTierKeyByTierAndRevision[tierCatalog.engineTier to tierCatalog.catalogRevision] = key
+        }
+        return view
+    }
+
+    private fun PublishedTierCatalog.toPublishedSourceCatalog(): PublishedSourceCatalog = PublishedSourceCatalog(
+        id = UUID(engineTier.toLong(), catalogRevision),
+        catalogRevision = catalogRevision,
+        schemaVersion = schemaVersion,
+        sourceSchemaVersion = DocumentAssemblyService.SCHEMA_VERSION,
+        manifestJson = manifestJson,
+        checksum = manifestChecksum,
+        canonVersion = CanonicalJson.CANON_VERSION,
+        sourceCount = 0,
+        createdBy = ZERO_UUID,
+        createdAt = generatedAt,
+        signatureFormat = SourceCatalogSignatureCodec.MANIFEST_FORMAT,
+        signatureAlgorithm = DocumentSignatureCodec.ALGORITHM,
+        signingKeyId = signingKeyId,
+        signatureBase64 = signatureBase64,
+        previousCatalogRevision = previousCatalogRevision,
+        previousCatalogChecksum = previousCatalogChecksum,
+    )
+
     private fun validatedPointer(): Long {
         val pointer = checkNotNull(documents.latestPointer())
         check(pointer > 0 && selection.pins.all { it.revision <= pointer })
@@ -167,12 +262,24 @@ class ClientCatalogQueryService(
 
     private data class VerifiedCatalogKey(val revision: Long, val documentChecksum: String, val manifestChecksum: String)
 
+    private data class VerifiedTierKey(val engineTier: Int, val revision: Long, val checksum: String)
+
     private data class LoadedCatalogPair(val pair: StoredCatalogPair, val revision: Long, val pin: SnapshotPin?)
 
     private sealed interface ResolvedCatalogPair {
         data class Cached(val pair: StoredCatalogPair) : ResolvedCatalogPair
 
         data class Loaded(val loaded: LoadedCatalogPair) : ResolvedCatalogPair
+    }
+
+    private sealed interface ResolvedTierManifest {
+        data object None : ResolvedTierManifest
+
+        data object Missing : ResolvedTierManifest
+
+        data class Cached(val manifest: PublishedSourceCatalog) : ResolvedTierManifest
+
+        data class Loaded(val tierCatalog: PublishedTierCatalog) : ResolvedTierManifest
     }
 
     private fun <T> guarded(read: () -> T): T = try {
@@ -198,6 +305,7 @@ class ClientCatalogQueryService(
 
     private companion object {
         const val MAX_CACHE_ENTRIES = 64
+        val ZERO_UUID = UUID(0, 0)
         val LEGACY_VERSION = Regex("""\d+(\.\d+){0,3}([-+][A-Za-z0-9.-]+)?""")
     }
 }
@@ -211,15 +319,20 @@ private class ClientCatalogSelection(config: KiraClientCatalogProperties) {
     private val baseline: SnapshotPin?
     private val currentVersions: Set<String>
     private val pinnedVersions: Map<String, SnapshotPin>
+    private val tierVersions: Map<String, Int>
     val pins: List<SnapshotPin>
+    val hasTierVersions: Boolean get() = tierVersions.isNotEmpty()
 
     init {
+        validateTierSeed(config.tier1SeedRevision, config.tier1SeedChecksum)
+        tierVersions = buildTierVersions(config.tierVersions)
+
         if (enabled) {
             valid(config.currentVersions.size <= MAX_VERSIONS && config.pinnedVersions.size <= MAX_VERSIONS)
-            valid(config.currentVersions.size + config.pinnedVersions.size <= MAX_VERSIONS)
+            valid(config.currentVersions.size + config.pinnedVersions.size + config.tierVersions.size <= MAX_VERSIONS)
             val baselinePin = checkNotNull(config.baseline) { CONFIGURATION_ERROR }.copy()
             baseline = baselinePin
-            val names = config.currentVersions + config.pinnedVersions.map { it.appVersion }
+            val names = config.currentVersions + config.pinnedVersions.map { it.appVersion } + tierVersions.keys
             valid(names.all { it.length <= 64 && VERSION.matches(it) } && names.distinct().size == names.size)
             currentVersions = config.currentVersions.toSet()
             pinnedVersions = config.pinnedVersions.associate { it.appVersion to it.snapshot.copy() }
@@ -236,11 +349,32 @@ private class ClientCatalogSelection(config: KiraClientCatalogProperties) {
         }
     }
 
+    private fun validateTierSeed(seedRev: Long?, seedChecksum: String?) {
+        val bothNull = seedRev == null && seedChecksum == null
+        val bothValid = seedRev != null && seedRev > 0 && seedChecksum != null && HASH.matches(seedChecksum)
+        valid(bothNull || bothValid)
+    }
+
+    private fun buildTierVersions(bindings: List<KiraClientCatalogProperties.TierVersionBinding>): Map<String, Int> {
+        valid(bindings.size <= MAX_VERSIONS)
+        val tierNames = bindings.map { it.appVersion }
+        valid(tierNames.all { it.length <= 64 && VERSION.matches(it) } && tierNames.distinct().size == tierNames.size)
+        valid(bindings.all { it.engineTier == SourceCapabilityAnalyzer.ENGINE_TIER_1 })
+        return bindings.associate { it.appVersion to it.engineTier }
+    }
+
     /** Null means the authoritative current pointer; every non-admitted raw query falls back to the explicit baseline. */
     fun pinFor(values: List<String>?): SnapshotPin? {
         val version = values?.singleOrNull()?.takeIf { it.length <= 64 && VERSION.matches(it) }
         if (version == null) return checkNotNull(baseline)
         return if (version in currentVersions) null else pinnedVersions[version] ?: checkNotNull(baseline)
+    }
+
+    /** Returns the bound engine tier (e.g. Tier 1) when [values] matches an explicit `tierVersions` entry. */
+    fun tierFor(values: List<String>?): Int? {
+        if (tierVersions.isEmpty()) return null
+        val version = values?.singleOrNull()?.takeIf { it.length <= 64 && VERSION.matches(it) } ?: return null
+        return tierVersions[version]
     }
 
     private fun valid(condition: Boolean) = check(condition) { CONFIGURATION_ERROR }

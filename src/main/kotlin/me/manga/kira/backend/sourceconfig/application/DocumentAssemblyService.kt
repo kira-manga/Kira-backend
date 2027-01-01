@@ -1,25 +1,34 @@
 package me.manga.kira.backend.sourceconfig.application
 
 import me.manga.kira.backend.common.CanonicalJson
+import me.manga.kira.backend.config.KiraClientCatalogProperties
 import me.manga.kira.backend.sourceconfig.domain.AssemblySource
 import me.manga.kira.backend.sourceconfig.domain.InitialSourceCatalogPhase
 import me.manga.kira.backend.sourceconfig.domain.InitialSourceCatalogPolicy
 import me.manga.kira.backend.sourceconfig.domain.InitialSourceCatalogPolicyRejected
 import me.manga.kira.backend.sourceconfig.domain.NewPublishedDocument
 import me.manga.kira.backend.sourceconfig.domain.NewPublishedSourceCatalog
+import me.manga.kira.backend.sourceconfig.domain.NewPublishedTierCatalog
 import me.manga.kira.backend.sourceconfig.domain.PublishedCatalogEntry
 import me.manga.kira.backend.sourceconfig.domain.PublishedDocument
 import me.manga.kira.backend.sourceconfig.domain.PublishedDocumentRepository
 import me.manga.kira.backend.sourceconfig.domain.PublishedSourceCatalog
 import me.manga.kira.backend.sourceconfig.domain.PublishedSourceCatalogRepository
+import me.manga.kira.backend.sourceconfig.domain.PublishedTierCatalog
+import me.manga.kira.backend.sourceconfig.domain.PublishedTierCatalogRepository
+import me.manga.kira.backend.sourceconfig.domain.RevisionRepository
 import me.manga.kira.backend.sourceconfig.domain.SourceConfigRepository
 import me.manga.kira.backend.sourceconfig.domain.SourceLifecycleStatus
 import me.manga.kira.backend.sourceconfig.domain.model.RemovedSourceEntry
 import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogEntry
+import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogFallbackEntry
 import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogManifest
+import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogV3Entry
+import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogV3Manifest
 import me.manga.kira.backend.sourceconfig.domain.model.SourceConfig
 import me.manga.kira.backend.sourceconfig.domain.model.SourceConfigDocument
 import me.manga.kira.backend.sourceconfig.parsing.SourceConfigParser
+import me.manga.kira.backend.sourceconfig.signing.DetachedSignature
 import me.manga.kira.backend.sourceconfig.signing.DocumentSigner
 import me.manga.kira.backend.sourceconfig.signing.DocumentSigningInput
 import me.manga.kira.backend.sourceconfig.signing.SourceCatalogSignatureCodec
@@ -36,26 +45,23 @@ import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 /**
- * Materializes the served whole-document snapshot (PLAN §9 steps 4–9). Called by [SourceAdminService]
- * from inside the single publish/lifecycle transaction, AFTER the caller has taken the global
- * publication lock (step 1), the affected source-row lock (step 2), and applied the per-source mutation
- * (step 3). Split out from [SourceAdminService] per PLAN §3/§15.6 so the assembly (ordering, lifecycle
- * injection, checksum, single-Clock instant) is a cohesive, testable unit reused by import (Phase 8).
- *
- * The ONE Clock instant (sampled here for ordinary publication, supplied by the initial orchestrator
- * for bootstrap, and truncated to ISO-8601 UTC seconds, PLAN §5) is the document's
- * `generatedAt`, the snapshot row's `created_at`, AND the value the caller stamps into the publication
- * audit detail (PLAN §9 steps 7–8) — application time and DB time can never diverge.
+ * Materializes the served whole-document snapshot, v2 incremental catalog, and automated cohort-safe
+ * tiered catalogs (Tier-1 strict `schemaVersion = 1` and Tier-2/Catalog v3 `schemaVersion = 2`) in
+ * the same publication transaction (PLAN §9 steps 4–9 + Phase 3 OTA).
  */
 @Service
+@Suppress("LongParameterList")
 class DocumentAssemblyService(
     private val sources: SourceConfigRepository,
     private val publishedDocuments: PublishedDocumentRepository,
     private val publishedCatalogs: PublishedSourceCatalogRepository,
+    private val publishedTierCatalogs: PublishedTierCatalogRepository,
+    private val revisions: RevisionRepository,
     private val validator: SourceConfigValidator,
     private val documentSigner: DocumentSigner,
     private val clock: Clock,
     private val initialCatalogPolicy: InitialSourceCatalogPolicy,
+    private val clientCatalogProperties: KiraClientCatalogProperties,
     private val eventPublisher: ApplicationEventPublisher? = null,
 ) {
 
@@ -100,7 +106,7 @@ class DocumentAssemblyService(
     }
 
     private fun materializeLocked(assemblySources: List<AssemblySource>, actorId: UUID, instant: Instant): MaterializedPublication {
-        // ONE instant for generatedAt / both created_at values / audit / receipt.
+        // ONE instant for generatedAt / all created_at values / audit / receipt.
         val generatedAt = DateTimeFormatter.ISO_INSTANT.format(instant)
 
         // Step 8 (part) — consume the monotonic revision (before building, since it is part of the bytes).
@@ -156,22 +162,35 @@ class DocumentAssemblyService(
                 ),
             )
 
-        // Source-catalog v2 is materialized in the SAME transaction and shares this revision. The
-        // latest pointer cannot expose the document until its corresponding manifest is durable.
-        val catalog =
+        // Source-catalog v2 AND cohort-safe Tier-1 / Tier-2 (Catalog v3) manifests are materialized
+        // in the SAME transaction and share this revision.
+        val sortedAssembly = assemblySources.sortedWith(compareBy({ it.position }, { it.api }))
+        val catalogResult =
             materializeCatalog(
-                assemblySources = assemblySources,
+                sortedAssembly = sortedAssembly,
                 catalogRevision = revision,
                 generatedAt = generatedAt,
                 instant = instant,
                 actorId = actorId,
                 previousDocumentRevision = previousRevision,
             )
+        materializeTier1Catalog(
+            sortedAssembly = sortedAssembly,
+            catalogRevision = revision,
+            generatedAt = generatedAt,
+            instant = instant,
+            v2RemovedApis = catalogResult.removedApis,
+        )
+        materializeTier2Catalog(
+            sortedAssembly = sortedAssembly,
+            catalogRevision = revision,
+            generatedAt = generatedAt,
+            instant = instant,
+            removedApis = catalogResult.removedApis,
+        )
 
-        // The normal entry moves the pointer; initial bootstrap finalizes pointer/receipt/phase in
-        // one CAS after both artifacts exist. Neither path can expose only one artifact family.
         eventPublisher?.publishEvent(CatalogPublishedEvent(snapshot.documentRevision))
-        return MaterializedPublication(snapshot, catalog)
+        return MaterializedPublication(snapshot, catalogResult.catalog)
     }
 
     /**
@@ -187,10 +206,7 @@ class DocumentAssemblyService(
 
     /**
      * Build the document model from [assemblySources] (PLAN §9 step 5). Re-sorts by `(position ASC,
-     * api ASC)` so the canonical bytes are deterministic regardless of the order the repository returned
-     * (PLAN §5 source ordering — key sorting never reorders the sources array). Each stanza is parsed
-     * from its stored lifecycle-neutral content and has the SERVED lifecycle injected. Public for the
-     * order-determinism test (PLAN §11 test 40).
+     * api ASC)` so the canonical bytes are deterministic regardless of the order the repository returned.
      */
     fun buildDocument(assemblySources: List<AssemblySource>, generatedAt: String, revision: Long): SourceConfigDocument {
         val stanzas =
@@ -210,11 +226,6 @@ class DocumentAssemblyService(
         return neutral.copy(lifecycle = servedLifecycle(status))
     }
 
-    /**
-     * The served app-vocabulary lifecycle for a server status (PLAN §9 mapping): `active`→`"active"`
-     * (rendered as an ABSENT key by kcj-1 default-omission), `disabled`→`"disabled"`, retired→`"removed"`.
-     * `draft`/`removed` never reach assembly (they are excluded by [SourceConfigRepository.findSourcesForAssembly]).
-     */
     private fun servedLifecycle(status: SourceLifecycleStatus): String = when (status) {
         SourceLifecycleStatus.ACTIVE -> "active"
 
@@ -227,15 +238,15 @@ class DocumentAssemblyService(
     }
 
     private fun materializeCatalog(
-        assemblySources: List<AssemblySource>,
+        sortedAssembly: List<AssemblySource>,
         catalogRevision: Long,
         generatedAt: String,
         instant: Instant,
         actorId: UUID,
         previousDocumentRevision: Long?,
-    ): PublishedSourceCatalog {
+    ): CatalogMaterialization {
         val previousCatalog = previousDocumentRevision?.let(publishedCatalogs::findByRevision)
-        val currentApis = assemblySources.mapTo(linkedSetOf()) { it.api }
+        val currentApis = sortedAssembly.mapTo(linkedSetOf()) { it.api }
         val removedApis =
             (
                 previousCatalog?.let { publishedCatalogs.removedApis(it.catalogRevision) }.orEmpty() +
@@ -243,36 +254,24 @@ class DocumentAssemblyService(
                 ).toSortedSet()
 
         val persistedEntries =
-            assemblySources
-                .sortedWith(compareBy({ it.position }, { it.api }))
-                .mapIndexed { order, source ->
-                    require(source.engine == GENERIC_ENGINE) {
-                        "non-generic source '${source.api}' must never enter public catalog assembly"
-                    }
-                    val sourceSignature =
-                        requireNotNull(
-                            documentSigner.signDetached(
-                                SourceCatalogSignatureCodec.sourcePayload(
-                                    api = source.api,
-                                    sourceRevision = source.revisionNumber,
-                                    checksum = source.checksum,
-                                    canonicalJson = source.canonicalContent,
-                                ),
-                            ),
-                        ) { "source-catalog v2 requires configured Ed25519 signing" }
-                    PublishedCatalogEntry(
-                        sourceConfigId = source.sourceConfigId,
-                        sourceRevisionId = source.sourceRevisionId,
-                        api = source.api,
-                        sourceRevision = source.revisionNumber,
-                        checksum = source.checksum,
-                        order = order,
-                        lifecycle = catalogLifecycle(source.status),
-                        engine = source.engine,
-                        sourceSigningKeyId = sourceSignature.keyId,
-                        sourceSignature = sourceSignature.signatureBase64,
-                    )
+            sortedAssembly.mapIndexed { order, source ->
+                require(source.engine == GENERIC_ENGINE) {
+                    "non-generic source '${source.api}' must never enter public catalog assembly"
                 }
+                val (keyId, sig) = resolveSourceSignature(source)
+                PublishedCatalogEntry(
+                    sourceConfigId = source.sourceConfigId,
+                    sourceRevisionId = source.sourceRevisionId,
+                    api = source.api,
+                    sourceRevision = source.revisionNumber,
+                    checksum = source.checksum,
+                    order = order,
+                    lifecycle = catalogLifecycle(source.status),
+                    engine = source.engine,
+                    sourceSigningKeyId = keyId,
+                    sourceSignature = sig,
+                )
+            }
         val manifest =
             SourceCatalogManifest(
                 schemaVersion = CATALOG_SCHEMA_VERSION,
@@ -297,41 +296,326 @@ class DocumentAssemblyService(
         val canonical = CanonicalJson.canonicalize(SourceCatalogManifest.serializer(), manifest)
         val checksum = CanonicalJson.checksum(canonical)
         val manifestSignature =
-            requireNotNull(
-                documentSigner.signDetached(
-                    SourceCatalogSignatureCodec.manifestPayload(
-                        catalogRevision = catalogRevision,
-                        previousCatalogRevision = previousCatalog?.catalogRevision,
-                        previousCatalogChecksum = previousCatalog?.checksum,
-                        checksum = checksum,
-                        createdAt = instant,
-                        manifestJson = canonical,
-                    ),
-                ),
-            ) { "source-catalog v2 requires configured Ed25519 signing" }
-        return publishedCatalogs.insert(
-            NewPublishedSourceCatalog(
+            signManifest(
                 catalogRevision = catalogRevision,
-                schemaVersion = CATALOG_SCHEMA_VERSION,
-                sourceSchemaVersion = SCHEMA_VERSION,
-                manifestJson = canonical,
-                checksum = checksum,
-                canonVersion = CanonicalJson.CANON_VERSION,
-                createdBy = actorId,
-                createdAt = instant,
-                signatureFormat = SourceCatalogSignatureCodec.MANIFEST_FORMAT,
-                signatureAlgorithm = manifestSignature.algorithm,
-                signingKeyId = manifestSignature.keyId,
-                signatureBase64 = manifestSignature.signatureBase64,
                 previousCatalogRevision = previousCatalog?.catalogRevision,
                 previousCatalogChecksum = previousCatalog?.checksum,
-                entries = persistedEntries,
-                removedApis = removedApis.toList(),
+                checksum = checksum,
+                instant = instant,
+                canonicalJson = canonical,
+            )
+        val catalog =
+            publishedCatalogs.insert(
+                NewPublishedSourceCatalog(
+                    catalogRevision = catalogRevision,
+                    schemaVersion = CATALOG_SCHEMA_VERSION,
+                    sourceSchemaVersion = SCHEMA_VERSION,
+                    manifestJson = canonical,
+                    checksum = checksum,
+                    canonVersion = CanonicalJson.CANON_VERSION,
+                    createdBy = actorId,
+                    createdAt = instant,
+                    signatureFormat = SourceCatalogSignatureCodec.MANIFEST_FORMAT,
+                    signatureAlgorithm = manifestSignature.algorithm,
+                    signingKeyId = manifestSignature.keyId,
+                    signatureBase64 = manifestSignature.signatureBase64,
+                    previousCatalogRevision = previousCatalog?.catalogRevision,
+                    previousCatalogChecksum = previousCatalog?.checksum,
+                    entries = persistedEntries,
+                    removedApis = removedApis.toList(),
+                ),
+            )
+        return CatalogMaterialization(catalog, removedApis)
+    }
+
+    /**
+     * Materialize Tier-1 strict `schemaVersion = 1` manifest:
+     * - Chains strictly to Tier-1's OWN latest `(catalog_revision, manifest_checksum)` (or configured
+     *   `tier1SeedRevision`/`tier1SeedChecksum` on first Tier-1 bootstrap).
+     * - ZERO TOMBSTONING: any active/disabled/retired source upgraded to `minEngineVersion > 1` resolves
+     *   its highest previously published Tier-1-compatible revision (keeping its lifecycle), or if none
+     *   exists and it was previously in Tier-1, emits `lifecycle = "disabled"` at its last Tier-1 revision.
+     */
+    private fun materializeTier1Catalog(
+        sortedAssembly: List<AssemblySource>,
+        catalogRevision: Long,
+        generatedAt: String,
+        instant: Instant,
+        v2RemovedApis: Set<String>,
+    ) {
+        val previousTier1 = publishedTierCatalogs.findLatestForTier(SourceCapabilityAnalyzer.ENGINE_TIER_1)
+        val (previousRevision, previousChecksum) = resolveTier1Chain(previousTier1, catalogRevision)
+        val previousManifest =
+            previousTier1?.let {
+                SourceConfigParser.strictJson.decodeFromString(SourceCatalogManifest.serializer(), it.manifestJson)
+            }
+        val previousEntriesByApi = previousManifest?.sources?.associateBy { it.api }.orEmpty()
+        val previousRemovedApis = previousManifest?.removedSources?.mapTo(linkedSetOf()) { it.api }.orEmpty()
+
+        val tier1Entries = mutableListOf<SourceCatalogEntry>()
+        for (source in sortedAssembly) {
+            val entry = resolveTier1Entry(source, previousEntriesByApi[source.api], tier1Entries.size)
+            if (entry != null) {
+                tier1Entries += entry
+            }
+        }
+
+        val currentApis = sortedAssembly.mapTo(linkedSetOf()) { it.api }
+        val removedApis =
+            (
+                previousRemovedApis +
+                    (previousEntriesByApi.keys - currentApis) +
+                    if (previousTier1 == null) v2RemovedApis else emptySet()
+                ).toSortedSet()
+
+        val manifest =
+            SourceCatalogManifest(
+                schemaVersion = CATALOG_SCHEMA_VERSION,
+                sourceSchemaVersion = SCHEMA_VERSION,
+                catalogRevision = catalogRevision,
+                generatedAt = generatedAt,
+                sources = tier1Entries,
+                removedSources = removedApis.map(::RemovedSourceEntry),
+            )
+        val canonical = CanonicalJson.canonicalize(SourceCatalogManifest.serializer(), manifest)
+        val checksum = CanonicalJson.checksum(canonical)
+        val signature = signManifest(catalogRevision, previousRevision, previousChecksum, checksum, instant, canonical)
+        publishedTierCatalogs.insert(
+            NewPublishedTierCatalog(
+                engineTier = SourceCapabilityAnalyzer.ENGINE_TIER_1,
+                catalogRevision = catalogRevision,
+                schemaVersion = CATALOG_SCHEMA_VERSION,
+                manifestJson = canonical,
+                manifestChecksum = checksum,
+                previousCatalogRevision = previousRevision,
+                previousCatalogChecksum = previousChecksum,
+                signatureBase64 = signature.signatureBase64,
+                signingKeyId = signature.keyId,
+                generatedAt = instant,
             ),
         )
     }
 
-    /** V2 keeps server lifecycle explicit; only tombstones use `removed`. */
+    /**
+     * Materialize Catalog v3 (`schemaVersion = 2`) manifest for Tier-2+ clients, chaining strictly
+     * to Tier-2's own latest revision and embedding per-source capability gates + signed Tier-1 fallback.
+     */
+    private fun materializeTier2Catalog(
+        sortedAssembly: List<AssemblySource>,
+        catalogRevision: Long,
+        generatedAt: String,
+        instant: Instant,
+        removedApis: Set<String>,
+    ) {
+        val previousTier2 = publishedTierCatalogs.findLatestForTier(SourceCapabilityAnalyzer.ENGINE_TIER_2)
+        val entries =
+            sortedAssembly.mapIndexed { order, source ->
+                val (keyId, sig) = resolveSourceSignature(source)
+                val fallback =
+                    if (source.minEngineVersion > SourceCapabilityAnalyzer.ENGINE_TIER_1) {
+                        resolveTier1Fallback(source)
+                    } else {
+                        null
+                    }
+                SourceCatalogV3Entry(
+                    api = source.api,
+                    sourceRevision = source.revisionNumber,
+                    checksum = source.checksum,
+                    order = order,
+                    lifecycle = catalogLifecycle(source.status),
+                    engine = source.engine,
+                    sourceSigningKeyId = keyId,
+                    sourceSignature = sig,
+                    minEngineVersion = source.minEngineVersion,
+                    requiredCapabilities = source.requiredCapabilities,
+                    fallback = fallback,
+                )
+            }
+        val manifest =
+            SourceCatalogV3Manifest(
+                schemaVersion = CATALOG_V3_SCHEMA_VERSION,
+                sourceSchemaVersion = SCHEMA_VERSION,
+                catalogRevision = catalogRevision,
+                generatedAt = generatedAt,
+                sources = entries,
+                removedSources = removedApis.map(::RemovedSourceEntry),
+            )
+        val canonical = CanonicalJson.canonicalize(SourceCatalogV3Manifest.serializer(), manifest)
+        val checksum = CanonicalJson.checksum(canonical)
+        val signature =
+            signManifest(
+                catalogRevision = catalogRevision,
+                previousCatalogRevision = previousTier2?.catalogRevision,
+                previousCatalogChecksum = previousTier2?.manifestChecksum,
+                checksum = checksum,
+                instant = instant,
+                canonicalJson = canonical,
+            )
+        publishedTierCatalogs.insert(
+            NewPublishedTierCatalog(
+                engineTier = SourceCapabilityAnalyzer.ENGINE_TIER_2,
+                catalogRevision = catalogRevision,
+                schemaVersion = CATALOG_V3_SCHEMA_VERSION,
+                manifestJson = canonical,
+                manifestChecksum = checksum,
+                previousCatalogRevision = previousTier2?.catalogRevision,
+                previousCatalogChecksum = previousTier2?.manifestChecksum,
+                signatureBase64 = signature.signatureBase64,
+                signingKeyId = signature.keyId,
+                generatedAt = instant,
+            ),
+        )
+    }
+
+    private fun resolveTier1Chain(previousTier1: PublishedTierCatalog?, catalogRevision: Long): Pair<Long?, String?> {
+        if (previousTier1 != null) {
+            return previousTier1.catalogRevision to previousTier1.manifestChecksum
+        }
+        val seedRev = clientCatalogProperties.tier1SeedRevision
+        val seedChecksum = clientCatalogProperties.tier1SeedChecksum
+        return if (seedRev != null && seedChecksum != null && seedRev < catalogRevision) {
+            seedRev to seedChecksum
+        } else {
+            null to null
+        }
+    }
+
+    private fun resolveTier1Entry(
+        source: AssemblySource,
+        previousEntry: SourceCatalogEntry?,
+        order: Int,
+    ): SourceCatalogEntry? {
+        if (source.minEngineVersion <= SourceCapabilityAnalyzer.ENGINE_TIER_1) {
+            val (keyId, sig) = resolveSourceSignature(source)
+            return SourceCatalogEntry(
+                api = source.api,
+                sourceRevision = source.revisionNumber,
+                checksum = source.checksum,
+                order = order,
+                lifecycle = catalogLifecycle(source.status),
+                engine = source.engine,
+                sourceSigningKeyId = keyId,
+                sourceSignature = sig,
+            )
+        }
+        val fallbackRev =
+            revisions.findHighestPublishedCompatibleRevision(
+                source.sourceConfigId,
+                SourceCapabilityAnalyzer.ENGINE_TIER_1,
+            )
+        if (fallbackRev != null) {
+            val (keyId, sig) =
+                resolveRevisionSignature(
+                    revisionId = fallbackRev.id,
+                    api = source.api,
+                    sourceRevision = fallbackRev.revisionNumber,
+                    checksum = fallbackRev.checksum,
+                    canonicalContent = fallbackRev.configCanonicalJson,
+                    storedKeyId = fallbackRev.sourceSigningKeyId,
+                    storedSignature = fallbackRev.sourceSignature,
+                )
+            return SourceCatalogEntry(
+                api = source.api,
+                sourceRevision = fallbackRev.revisionNumber,
+                checksum = fallbackRev.checksum,
+                order = order,
+                lifecycle = catalogLifecycle(source.status),
+                engine = source.engine,
+                sourceSigningKeyId = keyId,
+                sourceSignature = sig,
+            )
+        }
+        return previousEntry?.copy(order = order, lifecycle = "disabled")
+    }
+
+    private fun resolveTier1Fallback(source: AssemblySource): SourceCatalogFallbackEntry? {
+        val fallbackRev =
+            revisions.findHighestPublishedCompatibleRevision(
+                source.sourceConfigId,
+                SourceCapabilityAnalyzer.ENGINE_TIER_1,
+            ) ?: return null
+        val (keyId, sig) =
+            resolveRevisionSignature(
+                revisionId = fallbackRev.id,
+                api = source.api,
+                sourceRevision = fallbackRev.revisionNumber,
+                checksum = fallbackRev.checksum,
+                canonicalContent = fallbackRev.configCanonicalJson,
+                storedKeyId = fallbackRev.sourceSigningKeyId,
+                storedSignature = fallbackRev.sourceSignature,
+            )
+        return SourceCatalogFallbackEntry(
+            sourceRevision = fallbackRev.revisionNumber,
+            minEngineVersion = fallbackRev.minEngineVersion,
+            checksum = fallbackRev.checksum,
+            sourceSigningKeyId = keyId,
+            sourceSignature = sig,
+        )
+    }
+
+    private fun resolveSourceSignature(source: AssemblySource): Pair<String, String> = resolveRevisionSignature(
+        revisionId = source.sourceRevisionId,
+        api = source.api,
+        sourceRevision = source.revisionNumber,
+        checksum = source.checksum,
+        canonicalContent = source.canonicalContent,
+        storedKeyId = source.sourceSigningKeyId,
+        storedSignature = source.sourceSignature,
+    )
+
+    private fun resolveRevisionSignature(
+        revisionId: UUID,
+        api: String,
+        sourceRevision: Int,
+        checksum: String,
+        canonicalContent: String,
+        storedKeyId: String?,
+        storedSignature: String?,
+    ): Pair<String, String> {
+        val activeKeyId = documentSigner.activeKeyId()
+        if (storedKeyId != null && storedSignature != null && storedKeyId == activeKeyId) {
+            return storedKeyId to storedSignature
+        }
+        val signed =
+            requireNotNull(
+                documentSigner.signDetached(
+                    SourceCatalogSignatureCodec.sourcePayload(
+                        api = api,
+                        sourceRevision = sourceRevision,
+                        checksum = checksum,
+                        canonicalJson = canonicalContent,
+                    ),
+                ),
+            ) { "source-catalog signing requires configured Ed25519 signing" }
+        if (revisionId != ZERO_UUID) {
+            revisions.updateSourceSignature(revisionId, signed.keyId, signed.signatureBase64)
+        }
+        return signed.keyId to signed.signatureBase64
+    }
+
+    private fun signManifest(
+        catalogRevision: Long,
+        previousCatalogRevision: Long?,
+        previousCatalogChecksum: String?,
+        checksum: String,
+        instant: Instant,
+        canonicalJson: String,
+    ): DetachedSignature {
+        return requireNotNull(
+            documentSigner.signDetached(
+                SourceCatalogSignatureCodec.manifestPayload(
+                    catalogRevision = catalogRevision,
+                    previousCatalogRevision = previousCatalogRevision,
+                    previousCatalogChecksum = previousCatalogChecksum,
+                    checksum = checksum,
+                    createdAt = instant,
+                    manifestJson = canonicalJson,
+                ),
+            ),
+        ) { "source-catalog signing requires configured Ed25519 signing" }
+    }
+
+    /** V2/v3 keep server lifecycle explicit; only tombstones use `removed`. */
     private fun catalogLifecycle(status: SourceLifecycleStatus): String = when (status) {
         SourceLifecycleStatus.ACTIVE -> "active"
 
@@ -343,12 +627,16 @@ class DocumentAssemblyService(
             error("status $status must never reach source-catalog assembly")
     }
 
+    private data class CatalogMaterialization(val catalog: PublishedSourceCatalog, val removedApis: Set<String>)
+
     companion object {
         /** The document schema version (PLAN §7 / §8 rule 1 — `SUPPORTED_SCHEMA_VERSION`). */
         const val SCHEMA_VERSION = 1
         const val CATALOG_SCHEMA_VERSION = 1
+        const val CATALOG_V3_SCHEMA_VERSION = 2
         private const val GENERIC_ENGINE = "generic"
         private const val PLACEHOLDER_GENERATED_AT = "1970-01-01T00:00:00Z"
+        private val ZERO_UUID = UUID(0, 0)
     }
 }
 

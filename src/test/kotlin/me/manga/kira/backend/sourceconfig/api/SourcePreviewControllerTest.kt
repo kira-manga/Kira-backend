@@ -1,14 +1,20 @@
 package me.manga.kira.backend.sourceconfig.api
 
 import kotlinx.coroutines.runBlocking
+import me.manga.kira.backend.common.exception.BadRequestException
 import me.manga.kira.backend.common.exception.GatewayTimeoutException
 import me.manga.kira.backend.common.exception.ServiceUnavailableException
 import me.manga.kira.backend.common.exception.ValidationFailedException
 import me.manga.kira.backend.sourceconfig.SourceConfigFixtures
+import me.manga.kira.backend.sourceconfig.domain.model.EndpointSpec
+import me.manga.kira.backend.sourceconfig.domain.model.FieldSpec
 import me.manga.kira.backend.sourceconfig.parsing.SourceConfigParser
 import me.manga.kira.backend.sourceconfig.validation.ValidationCodes
 import me.manga.kira.backend.sourceconfig.validation.rules.ComplexityRules
+import me.manga.kira.source.contracts.SourceChapter
+import me.manga.kira.source.contracts.SourceDetails
 import me.manga.kira.source.contracts.SourceEngineResult
+import me.manga.kira.source.contracts.SourcePage
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -143,6 +149,98 @@ class SourcePreviewControllerTest {
             assertEquals("PREVIEW_CAPACITY_EXHAUSTED", failure.code)
         } finally {
             release.countDown()
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun `preview executes details chapters and pages offline against caller-supplied responseBody`() {
+        val controller = SourcePreviewController()
+        try {
+            val base = SourceConfigFixtures.validGenericSource("OfflinePreview")
+            val source =
+                base.copy(
+                    endpoints =
+                    base.endpoints +
+                        mapOf(
+                            "details" to EndpointSpec(url = "{baseUrl}/api/manga/{id}", format = "json"),
+                            "chapters" to EndpointSpec(url = "{baseUrl}/api/manga/{id}/chapters", format = "json", root = "chapters"),
+                            "pages" to EndpointSpec(url = "{baseUrl}/api/chapters/{chapterId}/pages", format = "json", root = "pages"),
+                        ),
+                    fields =
+                    mapOf(
+                        "detail.title" to FieldSpec(path = "title"),
+                        "detail.description" to FieldSpec(path = "synopsis"),
+                        "chapter.number" to FieldSpec(path = "num"),
+                        "chapter.url" to FieldSpec(path = "url"),
+                        "page.image" to FieldSpec(path = "img"),
+                    ),
+                )
+            val sourceJson = SourceConfigParser.canonicalSource(source)
+
+            val detailsResp =
+                runBlocking {
+                    controller.preview(
+                        SourcePreviewRequest(
+                            sourceJson = sourceJson,
+                            operation = "details",
+                            itemUrl = "https://example.com/manga/42",
+                            responseBody = """{"title":"Solo Sample","synopsis":"Offline test"}""",
+                        ),
+                    )
+                }
+            assertTrue(detailsResp.success)
+            val details = detailsResp.output as SourceDetails
+            assertEquals("Solo Sample", details.title)
+            assertEquals("Offline test", details.description)
+            assertEquals("https://example.com/api/manga/42", detailsResp.request?.url)
+
+            val chaptersResp =
+                runBlocking {
+                    controller.preview(
+                        SourcePreviewRequest(
+                            sourceJson = sourceJson,
+                            operation = "chapters",
+                            itemUrl = "https://example.com/manga/42",
+                            responseBody = """{"chapters":[{"num":"1","url":"https://example.com/ch/101"}]}""",
+                        ),
+                    )
+                }
+            assertTrue(chaptersResp.success)
+            @Suppress("UNCHECKED_CAST")
+            val chapters = chaptersResp.output as List<SourceChapter>
+            assertEquals(1, chapters.size)
+            assertEquals("1", chapters.single().number)
+            assertEquals("https://example.com/api/manga/42/chapters", chaptersResp.request?.url)
+
+            val pagesResp =
+                runBlocking {
+                    controller.preview(
+                        SourcePreviewRequest(
+                            sourceJson = sourceJson,
+                            operation = "pages",
+                            itemUrl = "https://example.com/manga/42",
+                            chapterUrl = "https://example.com/ch/101",
+                            responseBody = """{"pages":[{"img":"https://img.example.com/1.jpg"},{"img":"https://img.example.com/2.jpg"}]}""",
+                        ),
+                    )
+                }
+            assertTrue(pagesResp.success)
+            @Suppress("UNCHECKED_CAST")
+            val pages = pagesResp.output as List<SourcePage>
+            assertEquals(listOf("https://img.example.com/1.jpg", "https://img.example.com/2.jpg"), pages.map { it.url })
+            assertEquals("https://example.com/api/chapters/101/pages", pagesResp.request?.url)
+
+            val unsupported =
+                assertThrows<BadRequestException> {
+                    runBlocking {
+                        controller.preview(
+                            SourcePreviewRequest(sourceJson = sourceJson, operation = "unknown-op"),
+                        )
+                    }
+                }
+            assertEquals("INVALID_PREVIEW_OPERATION", unsupported.code)
+        } finally {
             controller.shutdown()
         }
     }

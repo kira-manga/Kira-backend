@@ -67,6 +67,14 @@ data class SourceConfig(
     val icon: IconSpec? = null,
     /** Declaration order = UI order = request-composition order (PLAN §7). */
     val filters: List<FilterDefinition> = emptyList(),
+    /** Bare ASCII DNS domain suffixes (min 2 labels) authorized for Tier B public transport headers over HTTPS:443. */
+    val trustedDomainSuffixes: List<String> = emptyList(),
+    /** Static headers for extracted page images; supports `{baseUrl}` / `{imageBase}` interpolation. */
+    val imageHeaders: Map<String, String> = emptyMap(),
+    /** Opt-in default browser transport header policy: `"none"` (default) or `"browser"`. */
+    val defaultHeadersPolicy: String = "none",
+    /** Extra bare hosts belonging to the same logical source identity (never grants header trust or migration). */
+    val identityHosts: List<String> = emptyList(),
 )
 
 /** `resourceKey` regex `[a-z0-9_]{1,64}`; `remoteUrl` absolute **HTTPS-only** (PLAN §7 / §8 rule 10). */
@@ -99,6 +107,12 @@ data class EndpointSpec(
     val lastPageLocator: String = "",
     /** Finite home/featured/search: only pagination.start is requested; other pages are empty. */
     val singlePage: Boolean = false,
+    /** Per-endpoint static headers with `{baseUrl}` / `{imageBase}` interpolation. */
+    val headers: Map<String, String> = emptyMap(),
+    /** Optional case-insensitive body markers that identify an HTTP-200 anti-bot interstitial. */
+    val challengeMarkers: List<String> = emptyList(),
+    /** Starting page number for paginated `chapters` endpoints (default 1). */
+    val pageStart: Int = 1,
 )
 
 /** List-item predicate (PLAN §7 / §8 rule 14). `op` and `mode` are validated per the whitelists. */

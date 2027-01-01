@@ -54,6 +54,15 @@ class SourceConfigRevisionEntity(
     var createdAt: Instant = Instant.EPOCH,
     @Column(name = "published_at")
     var publishedAt: Instant? = null,
+    @Column(name = "min_engine_version", nullable = false, updatable = false)
+    var minEngineVersion: Int = 1,
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "required_capabilities", nullable = false, updatable = false)
+    var requiredCapabilities: String = "[]",
+    @Column(name = "source_signature")
+    var sourceSignature: String? = null,
+    @Column(name = "source_signing_key_id", length = 64)
+    var sourceSigningKeyId: String? = null,
 ) {
     @PrePersist
     fun onCreate() {

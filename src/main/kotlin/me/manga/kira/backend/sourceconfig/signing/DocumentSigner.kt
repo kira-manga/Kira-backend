@@ -82,6 +82,8 @@ class DocumentSigner(private val properties: KiraSigningProperties) {
         )
     }
 
+    fun activeKeyId(): String? = if (properties.enabled) loadActiveSigningKey().keyId else null
+
     fun publicKeys(): Map<String, String> = loadVerifiedPublicKeys().encoded
 
     fun verificationPublicKeys(): Map<String, PublicKey> = loadVerifiedPublicKeys().decoded

@@ -16,8 +16,11 @@ import me.manga.kira.backend.common.exception.ValidationFailedException
 import me.manga.kira.backend.sourceconfig.parsing.SourceConfigParser
 import me.manga.kira.backend.sourceconfig.validation.Findings
 import me.manga.kira.backend.sourceconfig.validation.rules.ComplexityRules
+import me.manga.kira.source.contracts.SourceChapter
+import me.manga.kira.source.contracts.SourceDetails
 import me.manga.kira.source.contracts.SourceEngineResult
 import me.manga.kira.source.contracts.SourceHeaderProvider
+import me.manga.kira.source.contracts.SourceMangaRef
 import me.manga.kira.source.contracts.SourceRequest
 import me.manga.kira.source.contracts.SourceResponse
 import me.manga.kira.source.contracts.SourceTransport
@@ -39,6 +42,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import me.manga.kira.source.contracts.SourceConfigParser as SharedSourceConfigParser
+import me.manga.kira.source.contracts.model.EndpointSpec as SharedEndpointSpec
 import me.manga.kira.source.contracts.model.SourceConfig as SharedSourceConfig
 
 /**
@@ -170,7 +174,7 @@ class SourcePreviewController internal constructor(
         private const val MAX_RESPONSE_BODY_BYTES = 2 * 1024 * 1024
         private const val PREVIEW_THREADS = 4
         private const val PREVIEW_QUEUE_CAPACITY = 16
-        private val SUPPORTED_OPERATIONS = setOf("home", "featured", "search")
+        private val SUPPORTED_OPERATIONS = setOf("home", "featured", "search", "details", "chapters", "pages")
 
         private fun defaultExecutor(): ExecutorService {
             val counter = AtomicInteger(1)
@@ -191,6 +195,26 @@ class SourcePreviewController internal constructor(
         }
 
         private suspend fun runPreview(config: SharedSourceConfig, request: SourcePreviewRequest): PreviewExecution {
+            val itemUrl = request.itemUrl.ifBlank { "${config.baseUrl.trimEnd('/')}/manga/1" }
+            val chapterUrl = request.chapterUrl.ifBlank { "${config.baseUrl.trimEnd('/')}/chapter/1" }
+            val mangaRef = SourceMangaRef(config.api, config.language, title = "", url = itemUrl, coverUrl = "")
+            val chapterRef = SourceChapter(number = "1", name = "", url = chapterUrl, date = null)
+            return when (request.operation) {
+                "home" -> runSingleRequest(config, request) { it.home(request.page) }
+                "featured" -> runSingleRequest(config, request) { it.featured(request.page) }
+                "search" -> runSingleRequest(config, request) { it.search(request.query, request.page) }
+                "details" -> runSingleRequest(config.copy(endpoints = config.endpoints - "chapters"), request) { it.details(mangaRef) }
+                "chapters" -> runChaptersPreview(config, request, mangaRef)
+                "pages" -> runSingleRequest(config, request) { it.pages(mangaRef, chapterRef) }
+                else -> throw BadRequestException("unsupported preview operation.", code = "INVALID_PREVIEW_OPERATION")
+            }
+        }
+
+        private suspend fun runSingleRequest(
+            config: SharedSourceConfig,
+            request: SourcePreviewRequest,
+            invoke: suspend (GenericSourceEngine) -> SourceEngineResult<*>,
+        ): PreviewExecution {
             var generated: SourceRequest? = null
             val transport =
                 SourceTransport { outgoing ->
@@ -202,21 +226,62 @@ class SourcePreviewController internal constructor(
                     )
                 }
             val engine = GenericSourceEngine(config, transport, SourceHeaderProvider { emptyMap() })
-            val result =
-                when (request.operation) {
-                    "home" -> engine.home(request.page)
+            return PreviewExecution(invoke(engine), generated)
+        }
 
-                    "featured" -> engine.featured(request.page)
+        private suspend fun runChaptersPreview(
+            config: SharedSourceConfig,
+            request: SourcePreviewRequest,
+            mangaRef: SourceMangaRef,
+        ): PreviewExecution {
+            val chaptersEndpoint = config.endpoints["chapters"]
+            if (chaptersEndpoint == null) {
+                val execution = runSingleRequest(config, request) { it.details(mangaRef) }
+                val mapped =
+                    when (val result = execution.result) {
+                        is SourceEngineResult.Success -> SourceEngineResult.Success((result.value as SourceDetails).chapters)
+                        is SourceEngineResult.Failure -> result
+                    }
+                return PreviewExecution(mapped, execution.outgoing)
+            }
+            var generated: SourceRequest? = null
+            var callCount = 0
+            val detailsEmptyBody = emptyBodyFor(config.endpoints["details"])
+            val chaptersEmptyBody = emptyBodyFor(chaptersEndpoint)
+            val transport =
+                SourceTransport { outgoing ->
+                    callCount++
+                    when (callCount) {
+                        1 -> SourceResponse(status = 200, body = detailsEmptyBody, finalUrl = null)
 
-                    "search" -> engine.search(request.query, request.page)
+                        2 -> {
+                            generated = outgoing
+                            SourceResponse(
+                                status = request.responseStatus,
+                                body = request.responseBody,
+                                finalUrl = request.finalUrl,
+                            )
+                        }
 
-                    else ->
-                        throw BadRequestException(
-                            "unsupported preview operation.",
-                            code = "INVALID_PREVIEW_OPERATION",
-                        )
+                        else -> SourceResponse(status = 200, body = chaptersEmptyBody, finalUrl = null)
+                    }
                 }
-            return PreviewExecution(result, generated)
+            val engine = GenericSourceEngine(config, transport, SourceHeaderProvider { emptyMap() })
+            val mapped =
+                when (val result = engine.details(mangaRef)) {
+                    is SourceEngineResult.Success -> SourceEngineResult.Success(result.value.chapters)
+                    is SourceEngineResult.Failure -> result
+                }
+            return PreviewExecution(mapped, generated)
+        }
+
+        private fun emptyBodyFor(endpoint: SharedEndpointSpec?): String {
+            if (endpoint == null) return "{}"
+            return when {
+                endpoint.format == "script-json" -> "<script id=\"${endpoint.scriptId.ifEmpty { "__NEXT_DATA__" }}\">{}</script>"
+                endpoint.format == "html" || (endpoint.format.isEmpty() && endpoint.listSelector.isNotEmpty()) -> "<html></html>"
+                else -> "{}"
+            }
         }
     }
 }
@@ -229,6 +294,8 @@ data class SourcePreviewRequest(
     @field:Min(100) @field:Max(599) val responseStatus: Int = 200,
     val responseBody: String = "",
     @field:Size(max = 2048) val finalUrl: String? = null,
+    @field:Size(max = 2048) val itemUrl: String = "",
+    @field:Size(max = 2048) val chapterUrl: String = "",
 )
 
 data class SourcePreviewResponse(val success: Boolean, val output: Any?, val error: String?, val request: PreviewRequestMetadata?)
