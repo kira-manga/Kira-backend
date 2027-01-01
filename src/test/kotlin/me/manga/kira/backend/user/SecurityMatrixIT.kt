@@ -366,13 +366,15 @@ constructor(
                 "GET" to "/api/v1/completions",
             )
 
-        /** Public, no-auth read surface — §4.1. */
+        /** Public, no-auth read surface — §4.1 + v2/v3 catalogs. */
         val PUBLIC_GET_ROUTES: List<String> =
             listOf(
                 "/api/v1/source-config/document",
                 "/api/v1/source-config/document/meta",
                 "/api/v1/sources",
                 "/api/v1/sources/X",
+                "/api/v2/source-config/manifest",
+                "/api/v3/source-config/manifest",
             )
 
         /** OpenAPI paths guarded by the §6 matrix (ADMIN-only outside dev). */

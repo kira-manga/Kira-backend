@@ -8,9 +8,10 @@ import me.manga.kira.backend.sourceconfig.validation.ValidationCodes
 import me.manga.kira.backend.sourceconfig.validation.sourcePath
 
 /**
- * User-facing search-filter rules for **generic** sources (PLAN §8 rules 16–27): identity, type,
- * options, defaults, request spec, placeholder/reserved-var checks, appliesTo↔endpoint coherence,
- * `visibleWhen` and `excludeOf` cross-references, and `visibleWhen` dependency-cycle detection. Pure.
+ * User-facing search-filter rules for **generic** sources (PLAN §8 rules 16–27 + Phase 1 parity):
+ * identity, type, options, defaults (incl. toggle wire defaults), request spec (incl. printable
+ * ASCII header values, path visibleWhen/delimiter, duplicate placeholder params), appliesTo↔endpoint
+ * coherence, `visibleWhen` and `excludeOf` cross-references, and `visibleWhen`+`excludeOf` cycle detection.
  */
 object FilterRules {
 
@@ -40,6 +41,7 @@ object FilterRules {
         // Build id→filter (first wins) and report duplicate ids (rule 16).
         val byId = LinkedHashMap<String, FilterDefinition>()
         val seen = mutableSetOf<String>()
+        val seenPlaceholderParams = mutableSetOf<Triple<String, String, String>>()
         for (f in filters) {
             if (!seen.add(f.id)) {
                 findings.error(
@@ -52,13 +54,20 @@ object FilterRules {
         }
 
         for (f in filters) {
-            checkFilter(source, f, byId, findings, "$base.filters[${f.id}]")
+            checkFilter(source, f, byId, seenPlaceholderParams, findings, "$base.filters[${f.id}]")
         }
 
         detectCycle(byId, findings, base)
     }
 
-    private fun checkFilter(source: SourceConfig, f: FilterDefinition, byId: Map<String, FilterDefinition>, findings: Findings, path: String) {
+    private fun checkFilter(
+        source: SourceConfig,
+        f: FilterDefinition,
+        byId: Map<String, FilterDefinition>,
+        seenPlaceholderParams: MutableSet<Triple<String, String, String>>,
+        findings: Findings,
+        path: String,
+    ) {
         // Rule 16 — id non-blank + regex.
         if (f.id.isBlank() || !ID_REGEX.matches(f.id)) {
             findings.error(ValidationCodes.FILTER_ID_INVALID, "$path.id", "filter id must match [a-z0-9_]{1,64}.")
@@ -68,8 +77,7 @@ object FilterRules {
             findings.error(ValidationCodes.FILTER_LABEL_BLANK, "$path.label", "filter label must be non-blank.")
         }
         // Rule 18 — type vocabulary.
-        val knownType = f.type in TYPES
-        if (!knownType) {
+        if (f.type !in TYPES) {
             findings.error(ValidationCodes.FILTER_UNKNOWN_TYPE, "$path.type", "unknown filter type '${f.type}'.")
         }
         // Rule 19 — standard-id type pinning.
@@ -87,7 +95,7 @@ object FilterRules {
         checkOptions(f, findings, path)
         checkDefaults(f, findings, path)
         checkRequest(f, findings, path)
-        checkAppliesTo(source, f, findings, path)
+        checkAppliesTo(source, f, seenPlaceholderParams, findings, path)
         checkVisibleWhen(f, byId, findings, path)
         checkExcludeOf(f, byId, findings, path)
     }
@@ -162,8 +170,7 @@ object FilterRules {
     private fun checkRequest(f: FilterDefinition, findings: Findings, path: String) {
         val r = f.request
         val rp = "$path.request"
-        val knownTarget = r.target in TARGETS
-        if (!knownTarget) {
+        if (r.target !in TARGETS) {
             findings.error(ValidationCodes.FILTER_REQUEST_UNKNOWN_TARGET, "$rp.target", "unknown request target '${r.target}'.")
         }
         if (r.param.isBlank()) {
@@ -171,11 +178,19 @@ object FilterRules {
         }
         if (r.target == "header") {
             checkHeaderParam(r.param, findings, "$rp.param")
+            checkHeaderFilterValues(f, findings, rp)
         }
         if (r.encode !in ENCODES) {
             findings.error(ValidationCodes.FILTER_REQUEST_UNKNOWN_ENCODE, "$rp.encode", "unknown encode '${r.encode}'.")
         }
-        // Rule 22 compatibility.
+        checkEncodeCompatibility(f, findings, rp)
+        if (r.target == "path" || r.target == "body-json") {
+            checkPlaceholderTarget(f, findings, path, rp)
+        }
+    }
+
+    private fun checkEncodeCompatibility(f: FilterDefinition, findings: Findings, rp: String) {
+        val r = f.request
         if (r.encode == "repeat" && r.target != "query" && r.target != "form") {
             findings.error(ValidationCodes.FILTER_ENCODE_INCOMPATIBLE, "$rp.encode", "'repeat' is only valid for query/form targets.")
         }
@@ -188,17 +203,54 @@ object FilterRules {
         if (r.encode in NON_SINGLE_ENCODES && f.type != "multiselect") {
             findings.error(ValidationCodes.FILTER_ENCODE_INCOMPATIBLE, "$rp.encode", "encode '${r.encode}' requires type 'multiselect'.")
         }
-        // Rule 23 — placeholder targets (path / body-json).
-        if (r.target == "path" || r.target == "body-json") {
-            if (!PARAM_REGEX.matches(r.param)) {
-                findings.error(ValidationCodes.FILTER_PARAM_INVALID, "$rp.param", "placeholder param must match [a-zA-Z0-9_]+.")
-            }
-            if (r.param in RESERVED_VARS) {
-                findings.error(ValidationCodes.FILTER_PARAM_RESERVED, "$rp.param", "param '${r.param}' shadows a reserved engine template var.")
-            }
-            if (r.target == "path" && !hasUsableDefault(f)) {
+    }
+
+    private fun checkPlaceholderTarget(f: FilterDefinition, findings: Findings, path: String, rp: String) {
+        val r = f.request
+        if (!PARAM_REGEX.matches(r.param)) {
+            findings.error(ValidationCodes.FILTER_PARAM_INVALID, "$rp.param", "placeholder param must match [a-zA-Z0-9_]+.")
+        }
+        if (r.param in RESERVED_VARS) {
+            findings.error(ValidationCodes.FILTER_PARAM_RESERVED, "$rp.param", "param '${r.param}' shadows a reserved engine template var.")
+        }
+        if (r.target == "path") {
+            if (!hasUsableDefault(f)) {
                 findings.error(ValidationCodes.FILTER_PATH_REQUIRES_DEFAULT, "$rp.param", "a path-target filter requires a guaranteed non-empty default.")
             }
+            if (f.visibleWhen.isNotEmpty()) {
+                findings.error(
+                    ValidationCodes.FILTER_PATH_VISIBLEWHEN_FORBIDDEN,
+                    "$path.visibleWhen",
+                    "visibleWhen is not allowed on a path-target filter (a URL placeholder cannot be conditionally omitted).",
+                )
+            }
+            if (!isSafePathDelimiter(r.delimiter)) {
+                findings.error(
+                    ValidationCodes.FILTER_PATH_DELIMITER_UNSAFE,
+                    "$rp.delimiter",
+                    "path delimiter contains unsafe URL characters.",
+                )
+            }
+        }
+    }
+
+    private fun checkHeaderFilterValues(f: FilterDefinition, findings: Findings, rp: String) {
+        val r = f.request
+        val staticHeaderValues =
+            buildList {
+                add(f.default)
+                addAll(f.defaults)
+                f.options.forEach { add(it.value) }
+                add(r.trueValue)
+                add(r.falseValue)
+                add(r.delimiter)
+            }
+        if (staticHeaderValues.any { !HeaderNamePolicy.isValidHeaderValue(it) }) {
+            findings.error(
+                ValidationCodes.HEADER_VALUE_INVALID,
+                rp,
+                "header filter static values must contain only printable ASCII characters.",
+            )
         }
     }
 
@@ -230,8 +282,14 @@ object FilterRules {
         }
     }
 
-    // Rule 24 — appliesTo verbs + per-verb endpoint coherence.
-    private fun checkAppliesTo(source: SourceConfig, f: FilterDefinition, findings: Findings, path: String) {
+    // Rule 24 — appliesTo verbs + per-verb endpoint coherence + duplicate placeholder check.
+    private fun checkAppliesTo(
+        source: SourceConfig,
+        f: FilterDefinition,
+        seenPlaceholderParams: MutableSet<Triple<String, String, String>>,
+        findings: Findings,
+        path: String,
+    ) {
         if (f.appliesTo.isEmpty()) {
             findings.error(ValidationCodes.FILTER_APPLIES_TO_EMPTY, "$path.appliesTo", "appliesTo must be non-empty.")
         }
@@ -241,6 +299,17 @@ object FilterRules {
             }
         }
         val r = f.request
+        if ((r.target == "path" || r.target == "body-json") && r.param.isNotBlank()) {
+            f.appliesTo.distinct().filter { it in ALLOWED_VERBS }.forEach { verb ->
+                if (!seenPlaceholderParams.add(Triple(verb, r.target, r.param))) {
+                    findings.error(
+                        ValidationCodes.FILTER_PLACEHOLDER_DUPLICATE,
+                        "$path.request.param",
+                        "duplicate ${r.target} placeholder param '${r.param}' for verb '$verb'.",
+                    )
+                }
+            }
+        }
         // Endpoint coherence only for the valid verbs referenced.
         f.appliesTo.filter { it in ALLOWED_VERBS }.forEach { verb ->
             val endpoint = source.endpoints[verb]
@@ -364,7 +433,7 @@ object FilterRules {
         }
     }
 
-    // Rule 27 — bounded, iterative visibleWhen dependency-cycle detection (one report per source).
+    // Rule 27 — bounded, iterative visibleWhen + excludeOf dependency-cycle detection (one report per source).
     private fun detectCycle(byId: Map<String, FilterDefinition>, findings: Findings, base: String) {
         val adjacency = LinkedHashMap<String, Set<String>>(byId.size)
         val indegree = byId.keys.associateWith { 0 }.toMutableMap()
@@ -375,6 +444,9 @@ object FilterRules {
                     .map { it.filter }
                     .filter { it in byId }
                     .toCollection(linkedSetOf())
+            if (filter.excludeOf.isNotBlank() && filter.excludeOf in byId) {
+                dependencies += filter.excludeOf
+            }
             adjacency[id] = dependencies
             dependencies.forEach { dependency -> indegree[dependency] = indegree.getValue(dependency) + 1 }
         }
@@ -392,11 +464,29 @@ object FilterRules {
         }
 
         if (visited != byId.size) {
-            findings.error(ValidationCodes.FILTER_CYCLE, "$base.filters", "visibleWhen dependency cycle detected among filters.")
+            findings.error(ValidationCodes.FILTER_CYCLE, "$base.filters", "filter dependency cycle detected among visibleWhen/excludeOf.")
         }
     }
 
-    private fun hasUsableDefault(f: FilterDefinition): Boolean = if (f.type == "multiselect") f.defaults.isNotEmpty() else f.default.isNotEmpty()
+    private fun hasUsableDefault(f: FilterDefinition): Boolean = when (f.type) {
+        "multiselect" -> f.defaults.isNotEmpty()
+
+        "toggle" -> {
+            val defaultWire =
+                when (f.default) {
+                    "true" -> f.request.trueValue
+                    "false" -> f.request.falseValue
+                    else -> ""
+                }
+            defaultWire.isNotEmpty()
+        }
+
+        else -> f.default.isNotBlank()
+    }
+
+    private fun isSafePathDelimiter(delimiter: String): Boolean = delimiter.none { char ->
+        char in "/?#@\\%" || char.isWhitespace() || char.code <= 0x20 || char.code in 0x7F..0x9F
+    }
 
     private fun vocabulary(f: FilterDefinition): Set<String>? = when (f.type) {
         "select", "multiselect" -> f.options.map { it.value }.toSet()

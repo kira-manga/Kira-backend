@@ -53,9 +53,9 @@ class FlywayIncrementalOrderIT {
 
             flyway(database, MigrationVersion.LATEST).migrate()
             assertEquals(
-                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15", "16"),
+                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15", "16", "17"),
                 historyVersions(database),
-                "V4 through V16 apply on top, in order",
+                "V4 through V17 apply on top, in order",
             )
         }
     }
@@ -68,9 +68,9 @@ class FlywayIncrementalOrderIT {
 
             flyway(database, MigrationVersion.LATEST).migrate()
             assertEquals(
-                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15", "16"),
+                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "13.1", "13.2", "13.3", "14", "15", "16", "17"),
                 historyVersions(database),
-                "V5 through V16 apply on top, in order",
+                "V5 through V17 apply on top, in order",
             )
         }
     }
@@ -269,6 +269,31 @@ class FlywayIncrementalOrderIT {
                 "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_source_catalog_entry_revision'",
             )
             assertTrue(dupIndex.isEmpty(), "V16 must drop duplicate index idx_source_catalog_entry_revision")
+        }
+    }
+
+    @Test
+    fun `V16 upgrades cleanly to V17 preserving existing revisions with default tier 1 and empty capabilities`() {
+        withFreshDatabase("flyway_v17_tier_catalogs") { database ->
+            flyway(database, MigrationVersion.fromVersion("13.1")).migrate()
+            seedBootstrapMigrationHistory(database, "v2_history")
+            flyway(database, MigrationVersion.fromVersion("16")).migrate()
+
+            val upgrade = flyway(database, MigrationVersion.fromVersion("17"))
+            assertFalse(upgrade.configuration.isOutOfOrder)
+            assertEquals(1, upgrade.migrate().migrationsExecuted)
+            upgrade.validate()
+
+            val revDefaults = rows(
+                database,
+                "SELECT min_engine_version, required_capabilities::text, source_signature, source_signing_key_id FROM source_config_revisions",
+            )
+            assertEquals(listOf(listOf("1", "[]", null, null)), revDefaults)
+            val tierTable = rows(
+                database,
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'published_tier_catalogs'",
+            )
+            assertEquals(listOf(listOf("published_tier_catalogs")), tierTable)
         }
     }
 

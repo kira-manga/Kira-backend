@@ -19,10 +19,13 @@ import me.manga.kira.backend.sourceconfig.domain.RevisionStatus
 import me.manga.kira.backend.sourceconfig.domain.SourceConfigHead
 import me.manga.kira.backend.sourceconfig.domain.SourceConfigRepository
 import me.manga.kira.backend.sourceconfig.domain.SourceLifecycleStatus
+import me.manga.kira.backend.sourceconfig.domain.SourceRevision
 import me.manga.kira.backend.sourceconfig.domain.ValidationResultRepository
 import me.manga.kira.backend.sourceconfig.domain.model.SourceConfig
 import me.manga.kira.backend.sourceconfig.domain.model.SourceConfigDocument
 import me.manga.kira.backend.sourceconfig.parsing.SourceConfigParser
+import me.manga.kira.backend.sourceconfig.signing.DocumentSigner
+import me.manga.kira.backend.sourceconfig.signing.SourceCatalogSignatureCodec
 import me.manga.kira.backend.sourceconfig.validation.SourceConfigValidator
 import me.manga.kira.backend.sourceconfig.validation.ValidationResult
 import me.manga.kira.backend.sourceconfig.validation.ValidationWarning
@@ -75,6 +78,7 @@ class BundledImportService(
     private val audit: AuditService,
     private val clock: Clock,
     private val metrics: KiraMetrics,
+    private val documentSigner: DocumentSigner? = null,
 ) {
 
     /** `POST /admin/sources/import-bundled` (PLAN §4.3 / §12.2). See the class KDoc for the flow. */
@@ -267,7 +271,7 @@ class BundledImportService(
                     adult = stanza.isAdult(),
                 ),
             )
-        val revision = insertNeutralRevision(head.id, number = 1, canonical = canonical, checksum = checksum, actorId = actorId)
+        val revision = insertNeutralRevision(head.id, number = 1, neutral = neutral, canonical = canonical, checksum = checksum, actorId = actorId)
         storeValidation(revision.id, neutral)
         revisions.markPublished(revision.id, now)
         sources.applyPublishedRevision(
@@ -293,7 +297,7 @@ class BundledImportService(
      */
     private fun publishNewRevision(head: SourceConfigHead, neutral: SourceConfig, canonical: String, checksum: String, actorId: UUID, now: Instant) {
         val number = revisions.nextRevisionNumber(head.id)
-        val revision = insertNeutralRevision(head.id, number, canonical, checksum, actorId)
+        val revision = insertNeutralRevision(head.id, number, neutral, canonical, checksum, actorId)
         storeValidation(revision.id, neutral)
         val newStatus = LifecycleStateMachine.statusAfterPublish(head.status)
         head.currentPublishedRevisionId?.let { revisions.markSuperseded(it) }
@@ -312,18 +316,41 @@ class BundledImportService(
         )
     }
 
-    private fun insertNeutralRevision(sourceConfigId: UUID, number: Int, canonical: String, checksum: String, actorId: UUID) = revisions.create(
-        NewRevision(
-            sourceConfigId = sourceConfigId,
-            revisionNumber = number,
-            configCanonicalJson = canonical,
-            checksum = checksum,
-            canonVersion = CanonicalJson.CANON_VERSION,
-            status = RevisionStatus.DRAFT,
-            createdBy = actorId,
-            notes = IMPORT_NOTE,
-        ),
-    )
+    private fun insertNeutralRevision(
+        sourceConfigId: UUID,
+        number: Int,
+        neutral: SourceConfig,
+        canonical: String,
+        checksum: String,
+        actorId: UUID,
+    ): SourceRevision {
+        val capabilities = SourceCapabilityAnalyzer.analyze(neutral)
+        val signature =
+            documentSigner?.signDetached(
+                SourceCatalogSignatureCodec.sourcePayload(
+                    api = neutral.api,
+                    sourceRevision = number,
+                    checksum = checksum,
+                    canonicalJson = canonical,
+                ),
+            )
+        return revisions.create(
+            NewRevision(
+                sourceConfigId = sourceConfigId,
+                revisionNumber = number,
+                configCanonicalJson = canonical,
+                checksum = checksum,
+                canonVersion = CanonicalJson.CANON_VERSION,
+                status = RevisionStatus.DRAFT,
+                createdBy = actorId,
+                notes = IMPORT_NOTE,
+                minEngineVersion = capabilities.minEngineVersion,
+                requiredCapabilities = capabilities.requiredCapabilities,
+                sourceSignature = signature?.signatureBase64,
+                sourceSigningKeyId = signature?.keyId,
+            ),
+        )
+    }
 
     /**
      * Validate the imported stanza in a single-source candidate document and store the result, so every

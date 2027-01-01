@@ -8,8 +8,8 @@ import me.manga.kira.backend.sourceconfig.validation.sourcePath
 
 /**
  * Per-source metadata rules that apply to **every engine**: `siteState` (PLAN §8 rule 7),
- * `lifecycle` (rule 8), the three bare-host lists (rule 9), the icon block (rule 10 + the rule-32c
- * structural URL check for `icon.remoteUrl`), and the advisory icon-key warning (rule 33). Pure.
+ * `lifecycle` (rule 8), the bare-host lists and `trustedDomainSuffixes` (rule 9 + Phase 1),
+ * the icon block (rule 10 + rule-32c URL check), and the advisory icon-key warning (rule 33). Pure.
  */
 object LifecycleMetadataRules {
 
@@ -37,10 +37,12 @@ object LifecycleMetadataRules {
             )
         }
 
-        // Rule 9 — bare hosts in all three host lists.
+        // Rule 9 + Phase 1 — strict bare hosts and domain suffixes.
         checkHosts(source.previousHosts, "$base.previousHosts", findings)
         checkHosts(source.previousImageHosts, "$base.previousImageHosts", findings)
         checkHosts(source.trustedHosts, "$base.trustedHosts", findings)
+        checkHosts(source.identityHosts, "$base.identityHosts", findings)
+        checkDomainSuffixes(source.trustedDomainSuffixes, "$base.trustedDomainSuffixes", findings)
 
         // Rule 10 + rule 33 — icon.
         checkIcon(source, ctx, findings, base)
@@ -48,22 +50,27 @@ object LifecycleMetadataRules {
 
     private fun checkHosts(hosts: List<String>, path: String, findings: Findings) {
         hosts.forEachIndexed { i, host ->
-            if (!isBareHost(host)) {
+            if (!UrlSafety.isStrictBareHost(host)) {
                 findings.error(
                     ValidationCodes.HOST_NOT_BARE,
                     "$path[$i]",
-                    "must be a bare host (no scheme, path, port, or whitespace).",
+                    "must be a strict ASCII DNS or canonical IPv4 bare host (no scheme, path, port, trailing dot, or whitespace).",
                 )
             }
         }
     }
 
-    /** Bare host: non-blank, no `://`, no `/`, no `:` (so no port), no whitespace (PLAN §8 rule 9). */
-    private fun isBareHost(host: String): Boolean = host.isNotBlank() &&
-        !host.contains("://") &&
-        !host.contains('/') &&
-        !host.contains(':') &&
-        host.none { it.isWhitespace() }
+    private fun checkDomainSuffixes(suffixes: List<String>, path: String, findings: Findings) {
+        suffixes.forEachIndexed { i, suffix ->
+            if (!UrlSafety.isValidDomainSuffix(suffix)) {
+                findings.error(
+                    ValidationCodes.DOMAIN_SUFFIX_INVALID,
+                    "$path[$i]",
+                    "must be a bare ASCII DNS domain suffix with at least 2 labels (no wildcards or IPs).",
+                )
+            }
+        }
+    }
 
     private fun checkIcon(source: SourceConfig, ctx: RuleContext, findings: Findings, base: String) {
         val icon = source.icon ?: return

@@ -28,23 +28,33 @@ class SourceConfigValidatorReaderCapabilityTest {
     }
 
     @Test
-    fun `encrypted format admits only the compiled credential free pages endpoint`() {
+    fun `encrypted format admits any valid signed HTTPS origin with compiled credential-free pages endpoint`() {
         val original = SourceConfigFixtures.validGenericSource()
         val endpoint = EndpointSpec("{baseUrl}/api/chapters/{chapterId}", format = "dilar-ecies-v16", root = "pages")
-        val source = original.copy(
+        val baseSource = original.copy(
             baseUrl = "https://dilar.tube",
             headers = emptyMap(),
             usesCapturedHeaders = false,
             endpoints = original.endpoints + ("pages" to endpoint),
         )
-        assertTrue(validator.validateSource(source, emptySet()).isEmpty())
+        assertTrue(validator.validateSource(baseSource, emptySet()).isEmpty())
+        assertTrue(validator.validateSource(baseSource.copy(baseUrl = "https://mirror.example.org"), emptySet()).isEmpty())
+        assertTrue(validator.validateSource(baseSource.copy(baseUrl = "https://reader.example.org:8443/"), emptySet()).isEmpty())
+
         val invalid = listOf(
-            source.copy(usesCapturedHeaders = true),
-            source.copy(headers = mapOf("X-Fixture" to "value")),
-            source.copy(baseUrl = "https://other.example"),
-            source.copy(endpoints = source.endpoints + ("home" to endpoint)),
-            source.copy(endpoints = source.endpoints + ("pages" to endpoint.copy(url = "https://other.example/42"))),
-            source.copy(endpoints = source.endpoints + ("pages" to endpoint.copy(method = "post-json", jsonBody = "{}"))),
+            baseSource.copy(usesCapturedHeaders = true),
+            baseSource.copy(headers = mapOf("X-Fixture" to "value")),
+            baseSource.copy(imageHeaders = mapOf("Referer" to "{baseUrl}/")),
+            baseSource.copy(defaultHeadersPolicy = "browser"),
+            baseSource.copy(endpoints = baseSource.endpoints + ("pages" to endpoint.copy(headers = mapOf("X-Ep" to "v")))),
+            baseSource.copy(baseUrl = "http://dilar.tube"),
+            baseSource.copy(baseUrl = "https://user:pass@dilar.tube"),
+            baseSource.copy(baseUrl = "https://dilar.tube?foo=bar"),
+            baseSource.copy(baseUrl = "https://dilar.tube#frag"),
+            baseSource.copy(baseUrl = "https://dilar.tube/subpath"),
+            baseSource.copy(endpoints = baseSource.endpoints + ("home" to endpoint)),
+            baseSource.copy(endpoints = baseSource.endpoints + ("pages" to endpoint.copy(url = "https://other.example/42"))),
+            baseSource.copy(endpoints = baseSource.endpoints + ("pages" to endpoint.copy(method = "post-json", jsonBody = "{}"))),
         )
         assertTrue(
             invalid.all { candidate ->

@@ -21,6 +21,8 @@ import me.manga.kira.backend.sourceconfig.domain.ValidationResultRepository
 import me.manga.kira.backend.sourceconfig.domain.model.SourceConfig
 import me.manga.kira.backend.sourceconfig.domain.model.SourceConfigDocument
 import me.manga.kira.backend.sourceconfig.parsing.SourceConfigParser
+import me.manga.kira.backend.sourceconfig.signing.DocumentSigner
+import me.manga.kira.backend.sourceconfig.signing.SourceCatalogSignatureCodec
 import me.manga.kira.backend.sourceconfig.validation.SourceConfigValidator
 import me.manga.kira.backend.sourceconfig.validation.ValidationResult
 import org.springframework.stereotype.Service
@@ -46,6 +48,7 @@ class SourceOperationalModeService(
     private val audit: AuditService,
     private val clock: Clock,
     private val metrics: KiraMetrics,
+    private val documentSigner: DocumentSigner? = null,
 ) {
     @Transactional
     fun set(api: String, requested: SourceOperationalMode, actorId: UUID): SourceOperationalModeOutcome {
@@ -131,18 +134,35 @@ class SourceOperationalModeService(
     }
 
     private fun createRevision(head: SourceConfigHead, model: SourceConfig, requested: SourceOperationalMode, actorId: UUID): SourceRevision {
-        val canonical = SourceConfigParser.canonicalSource(model.copy(lifecycle = "active"))
+        val neutral = model.copy(lifecycle = "active")
+        val canonical = SourceConfigParser.canonicalSource(neutral)
+        val checksum = CanonicalJson.checksum(canonical)
+        val revisionNumber = revisions.nextRevisionNumber(head.id)
+        val capabilities = SourceCapabilityAnalyzer.analyze(neutral)
+        val signature =
+            documentSigner?.signDetached(
+                SourceCatalogSignatureCodec.sourcePayload(
+                    api = head.api,
+                    sourceRevision = revisionNumber,
+                    checksum = checksum,
+                    canonicalJson = canonical,
+                ),
+            )
         val revision =
             revisions.create(
                 NewRevision(
                     sourceConfigId = head.id,
-                    revisionNumber = revisions.nextRevisionNumber(head.id),
+                    revisionNumber = revisionNumber,
                     configCanonicalJson = canonical,
-                    checksum = CanonicalJson.checksum(canonical),
+                    checksum = checksum,
                     canonVersion = CanonicalJson.CANON_VERSION,
                     status = RevisionStatus.DRAFT,
                     createdBy = actorId,
                     notes = "operational mode: ${requested.wire}",
+                    minEngineVersion = capabilities.minEngineVersion,
+                    requiredCapabilities = capabilities.requiredCapabilities,
+                    sourceSignature = signature?.signatureBase64,
+                    sourceSigningKeyId = signature?.keyId,
                 ),
             )
         val validation = validateAndStore(revision.id, model)
