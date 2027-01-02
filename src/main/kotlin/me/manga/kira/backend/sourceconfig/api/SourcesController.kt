@@ -64,8 +64,8 @@ class SourcesController(private val sourceQueryService: SourceQueryService) {
      * re-serialized DTO). 200 present / 304 not modified / 410 removed / 404 unknown-or-draft-only (PLAN §4.1).
      */
     @GetMapping("/{api}")
-    fun byApi(@PathVariable api: String, @RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?): ResponseEntity<ByteArray> {
-        return when (val result = sourceQueryService.sourceStanza(api)) {
+    fun byApi(@PathVariable api: String, @RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?): ResponseEntity<ByteArray> =
+        when (val result = sourceQueryService.sourceStanza(api)) {
             is SourceStanzaResult.Found ->
                 if (IfNoneMatchMatcher.matches(ifNoneMatch, result.checksum)) {
                     ResponseEntity
@@ -88,7 +88,6 @@ class SourcesController(private val sourceQueryService: SourceQueryService) {
 
             SourceStanzaResult.NotFound -> throw SourceNotFoundException(api)
         }
-    }
 
     /**
      * Parse a comma-separated multi-value filter (PLAN §4.5) into a set, rejecting any token outside
