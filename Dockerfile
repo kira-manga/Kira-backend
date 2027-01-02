@@ -13,7 +13,7 @@ RUN --mount=type=cache,target=/root/.gradle \
     KIRA_PACKAGES_READ_TOKEN="$(cat /run/secrets/github_token)" \
     ./gradlew --no-daemon clean bootJar
 
-FROM eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70 AS runtime
+FROM eclipse-temurin:21-jre-ubi10-minimal@sha256:5faf62660779a85efe252977588f8c46b5c77fb0fe4da65688e33087773fc70d AS runtime
 ARG VERSION=1.0.0
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
@@ -26,13 +26,18 @@ LABEL org.opencontainers.image.title="Kira backend" \
       org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-RUN apk upgrade --no-cache \
-    && apk del --no-cache gnupg gnupg-keyboxd sqlite-libs \
-    && addgroup -S -g 10001 kira && adduser -S -D -H -u 10001 -G kira kira \
+RUN microdnf upgrade -y --setopt=install_weak_deps=0 \
+    && (command -v curl >/dev/null 2>&1 || microdnf install -y --setopt=install_weak_deps=0 curl-minimal) \
+    && microdnf clean all \
+    && rm -rf /var/cache/yum /var/cache/dnf /var/lib/dnf \
+    && printf 'kira:x:10001:\n' >> /etc/group \
+    && printf 'kira:x:10001:10001:Kira:/app:/sbin/nologin\n' >> /etc/passwd \
     && mkdir -p /var/lib/kira/tutorial-media \
-    && chown -R kira:kira /var/lib/kira
+    && chown -R 10001:10001 /var/lib/kira \
+    && printf '#!/bin/sh\nset -eu\nout="-"\nurl=""\nwhile [ "$#" -gt 0 ]; do\n  case "$1" in\n    -q|--quiet) shift ;;\n    -O) out="$2"; shift 2 ;;\n    -O*) out="${1#-O}"; shift ;;\n    http://*|https://*) url="$1"; shift ;;\n    *) shift ;;\n  esac\ndone\nexec curl -fsS -o "$out" "$url"\n' > /usr/local/bin/wget \
+    && chmod 0755 /usr/local/bin/wget
 WORKDIR /app
-COPY --from=builder --chown=kira:kira /workspace/build/libs/kira-backend-*.jar /app/app.jar
+COPY --from=builder --chown=10001:10001 /workspace/build/libs/kira-backend-*.jar /app/app.jar
 
 USER 10001:10001
 EXPOSE 8080 9090
