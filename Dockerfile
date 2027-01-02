@@ -60,9 +60,10 @@ RUN apk add --no-cache dash coreutils \
     && cp -a /opt/java/openjdk /rootfs/opt/java/openjdk \
     && cp -a /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
     && cp -a /usr/share/zoneinfo /rootfs/usr/share/zoneinfo \
-    && cp -L "$(command -v dash)" /rootfs/bin/sh \
-    && for bin in chown chmod sleep test; do \
-         src="$(command -v "$bin")"; \
+    && cp -L "$(which dash)" /rootfs/bin/sh \
+    && for bin in chown chmod sleep; do \
+         src="$(which "$bin")"; \
+         case "$(readlink -f "$src")" in *busybox*) exit 1 ;; esac; \
          cp -L "$src" "/rootfs/usr/bin/$bin"; \
        done \
     && copy_deps() { \
@@ -76,7 +77,7 @@ RUN apk add --no-cache dash coreutils \
          done; \
        } \
     && copy_deps /rootfs/bin/sh \
-    && for bin in chown chmod sleep test; do copy_deps "/rootfs/usr/bin/$bin"; done \
+    && for bin in chown chmod sleep; do copy_deps "/rootfs/usr/bin/$bin"; done \
     && copy_deps /rootfs/opt/java/openjdk/bin/java \
     && find /rootfs/opt/java/openjdk/lib -maxdepth 2 -name '*.so' | while read -r so; do copy_deps "$so"; done \
     && test -z "$(find /rootfs -name '*busybox*' -o -name '*libcrypto*' -o -name '*libssl*')" \
@@ -84,7 +85,7 @@ RUN apk add --no-cache dash coreutils \
     && printf 'root:x:0:0:root:/root:/bin/sh\nkira:x:10001:10001:Kira:/app:/sbin/nologin\n' > /rootfs/etc/passwd \
     && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
     && printf '#!/bin/sh\nset -eu\nunset JAVA_TOOL_OPTIONS\nout="-"\nurl=""\nwhile [ "$#" -gt 0 ]; do\n  case "$1" in\n    -q|--quiet) shift ;;\n    -O) out="$2"; shift 2 ;;\n    -O*) out="${1#-O}"; shift ;;\n    http://*|https://*) url="$1"; shift ;;\n    *) shift ;;\n  esac\ndone\nexec /opt/java/openjdk/bin/java -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -Xmx32m -cp /app/probe HttpProbe "$out" "$url"\n' > /rootfs/usr/local/bin/wget \
-    && chmod 0755 /rootfs/usr/local/bin/wget /rootfs/bin/sh /rootfs/usr/bin/chown /rootfs/usr/bin/chmod /rootfs/usr/bin/sleep /rootfs/usr/bin/test \
+    && chmod 0755 /rootfs/usr/local/bin/wget /rootfs/bin/sh /rootfs/usr/bin/chown /rootfs/usr/bin/chmod /rootfs/usr/bin/sleep \
     && chmod 1777 /rootfs/tmp \
     && chown -R 10001:10001 /rootfs/var/lib/kira /rootfs/app
 
