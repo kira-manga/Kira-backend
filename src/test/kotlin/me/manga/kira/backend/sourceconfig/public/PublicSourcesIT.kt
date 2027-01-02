@@ -3,7 +3,10 @@ package me.manga.kira.backend.sourceconfig.public
 import me.manga.kira.backend.sourceconfig.SourceConfigFixtures
 import me.manga.kira.backend.sourceconfig.admin.AbstractAdminSourceIT
 import me.manga.kira.backend.sourceconfig.domain.model.IconSpec
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Test
+import org.springframework.http.HttpHeaders
+import org.springframework.test.web.servlet.get
 
 /**
  * Public list + by-api coverage of PLAN §4.1: `GET /sources` (summary fields, document order, the
@@ -255,6 +258,59 @@ class PublicSourcesIT : AbstractAdminSourceIT() {
         getPublicDocument().andExpect {
             status { isNotFound() }
             jsonPath("$.errors[0].code") { value("NO_PUBLISHED_DOCUMENT") }
+        }
+    }
+
+    @Test
+    fun `sources list by-api and signing-keys emit cache headers and support ETag 304`() {
+        publishNew("CachedSrc")
+
+        val listResponse =
+            mockMvc.get("/api/v1/sources")
+                .andExpect {
+                    status { isOk() }
+                    header { string(HttpHeaders.CACHE_CONTROL, "public, max-age=300, no-transform") }
+                    header { string("X-Content-Type-Options", "nosniff") }
+                    header { exists(HttpHeaders.ETAG) }
+                }.andReturn().response
+        val listEtag = requireNotNull(listResponse.getHeader(HttpHeaders.ETAG))
+
+        val filteredListEtag =
+            requireNotNull(
+                mockMvc.get("/api/v1/sources?lifecycle=active")
+                    .andExpect { status { isOk() } }
+                    .andReturn().response.getHeader(HttpHeaders.ETAG),
+            )
+        assertNotEquals(listEtag, filteredListEtag, "filtered list must use a distinct ETag")
+
+        mockMvc.get("/api/v1/sources") {
+            header(HttpHeaders.IF_NONE_MATCH, listEtag)
+        }.andExpect {
+            status { isNotModified() }
+            content { string("") }
+        }
+
+        val itemResponse =
+            mockMvc.get("/api/v1/sources/CachedSrc")
+                .andExpect {
+                    status { isOk() }
+                    header { string(HttpHeaders.CACHE_CONTROL, "public, max-age=300, no-transform") }
+                    header { string("X-Content-Type-Options", "nosniff") }
+                    header { exists(HttpHeaders.ETAG) }
+                }.andReturn().response
+        val itemEtag = requireNotNull(itemResponse.getHeader(HttpHeaders.ETAG))
+
+        mockMvc.get("/api/v1/sources/CachedSrc") {
+            header(HttpHeaders.IF_NONE_MATCH, "W/$itemEtag")
+        }.andExpect {
+            status { isNotModified() }
+            content { string("") }
+        }
+
+        mockMvc.get("/api/v1/source-config/signing-keys").andExpect {
+            status { isOk() }
+            header { string(HttpHeaders.CACHE_CONTROL, "public, max-age=300, no-transform") }
+            header { string("X-Content-Type-Options", "nosniff") }
         }
     }
 }

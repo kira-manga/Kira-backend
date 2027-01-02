@@ -51,7 +51,7 @@ internal object ProductionSecurityPolicy {
 
         val jdbcUrl = requireNotNull(datasourceUrl) { "spring.datasource.url is required in production" }
         require(jdbcUrl.startsWith("jdbc:postgresql://")) { "Production requires a PostgreSQL JDBC URL" }
-        require(jdbcUrl.substringAfter('?', "").split('&').any { it.equals("sslmode=verify-full", ignoreCase = true) }) {
+        require(hasStrictVerifyFullSslMode(jdbcUrl)) {
             "Production PostgreSQL must use sslmode=verify-full"
         }
 
@@ -89,6 +89,15 @@ internal object ProductionSecurityPolicy {
                 require(completion.instanceCount == 1) { "In-memory completion coordination supports exactly one instance" }
             }
         }
+    }
+
+    private fun hasStrictVerifyFullSslMode(jdbcUrl: String): Boolean {
+        val sslModes =
+            jdbcUrl
+                .substringAfter('?', "")
+                .split('&')
+                .filter { it.startsWith("sslmode=", ignoreCase = true) }
+        return sslModes.size == 1 && sslModes.single().equals("sslmode=verify-full", ignoreCase = true)
     }
 
     private fun requireHttpsOrigin(property: String, value: String?) {

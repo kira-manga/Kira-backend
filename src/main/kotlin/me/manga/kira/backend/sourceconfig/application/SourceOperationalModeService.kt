@@ -55,7 +55,9 @@ class SourceOperationalModeService(
         publishedDocuments.lockPublicationState()
         val head = sources.lockByApiForUpdate(api) ?: throw SourceNotFoundException(api)
         val current = requireOperationalSource(head)
-        if (current.mode == requested) return noOp(api, requested, current.revision)
+        if (current.mode == requested && current.model.siteState == requested.targetSiteState) {
+            return noOp(api, requested, current.revision)
+        }
 
         val publishedRevision = applyTarget(head, current, requested, actorId)
         val snapshot = assembly.materialize(actorId)

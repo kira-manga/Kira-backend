@@ -16,6 +16,7 @@ import me.manga.kira.backend.tutorial.domain.TutorialRepository
 import me.manga.kira.backend.user.domain.Role
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
@@ -81,6 +82,10 @@ class TutorialMediaService(
 
     @Transactional(readOnly = true)
     fun list(limit: Int = DEFAULT_PAGE_LIMIT, offset: Int = 0): List<StoredMedia> = repository.listMedia(limit, offset)
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun listPage(limit: Int = DEFAULT_PAGE_LIMIT, offset: Int = 0): TutorialMediaPage =
+        TutorialMediaPage(items = repository.listMedia(limit, offset), total = repository.countMedia())
 
     fun loadForDelivery(id: UUID): Pair<StoredMedia, ByteArray> {
         val media = readOnlyTransactions.execute { repository.findMedia(id) } ?: throw TutorialMediaNotFoundException()
@@ -247,6 +252,8 @@ class TutorialMediaService(
         private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
     }
 }
+
+data class TutorialMediaPage(val items: List<StoredMedia>, val total: Long)
 
 private inline fun <T : java.awt.Graphics> T.use(block: (T) -> Unit) {
     try {

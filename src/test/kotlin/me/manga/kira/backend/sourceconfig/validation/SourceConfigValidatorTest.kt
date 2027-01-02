@@ -209,6 +209,42 @@ class SourceConfigValidatorTest {
     }
 
     @Test
+    fun `rule 32c - literal endpoint urls reject userinfo disallowed schemes and fragments`() {
+        val base = SourceConfigFixtures.validGenericSource()
+        assertTrue(
+            ValidationCodes.URL_USERINFO_FORBIDDEN in
+                codes(
+                    base.copy(
+                        endpoints =
+                        base.endpoints + ("home" to EndpointSpec(url = "https://user:secret@api.example.com/list?page={page}", format = "json")),
+                    ),
+                ),
+        )
+        assertTrue(
+            ValidationCodes.URL_USERINFO_FORBIDDEN in
+                codes(base.copy(endpoints = base.endpoints + ("home" to EndpointSpec(url = "{baseUrl}@evil.example/list?page={page}", format = "json")))),
+        )
+        assertTrue(
+            ValidationCodes.URL_SCHEME_INVALID in
+                codes(base.copy(endpoints = base.endpoints + ("home" to EndpointSpec(url = "file:///etc/passwd", format = "json")))),
+        )
+        assertTrue(
+            ValidationCodes.URL_SCHEME_INVALID in
+                codes(base.copy(endpoints = base.endpoints + ("home" to EndpointSpec(url = "ftp://api.example.com/list?page={page}", format = "json")))),
+        )
+        assertTrue(
+            ValidationCodes.URL_FRAGMENT_FORBIDDEN in
+                codes(base.copy(endpoints = base.endpoints + ("home" to EndpointSpec(url = "https://api.example.com/list?page={page}#frag", format = "json")))),
+        )
+        val validLiteral =
+            base.copy(
+                endpoints =
+                base.endpoints + ("home" to EndpointSpec(url = "https://api.example.com/catalog?offset={pageOffset}0", format = "json")),
+            )
+        assertTrue(codes(validLiteral).isEmpty())
+    }
+
+    @Test
     fun `rule 15 - unknown transform, unknown dateStrategy, any imageStrategy`() {
         val base = SourceConfigFixtures.validGenericSource()
         assertTrue(

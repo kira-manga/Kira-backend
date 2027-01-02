@@ -105,6 +105,15 @@ class JpaRevisionRepositoryAdapter(private val jpa: SpringDataRevisionRepository
         )
     }
 
+    override fun updateCapabilities(revisionId: UUID, minEngineVersion: Int, requiredCapabilities: List<String>) {
+        jdbcTemplate.update(
+            "UPDATE source_config_revisions SET min_engine_version = ?, required_capabilities = CAST(? AS jsonb) WHERE id = ?",
+            minEngineVersion,
+            encodeCapabilities(requiredCapabilities),
+            revisionId,
+        )
+    }
+
     private fun SourceConfigRevisionEntity.toDomain(): SourceRevision = SourceRevision(
         id = requireNotNull(id) { "persisted SourceConfigRevisionEntity must have an id" },
         sourceConfigId = requireNotNull(sourceConfigId),

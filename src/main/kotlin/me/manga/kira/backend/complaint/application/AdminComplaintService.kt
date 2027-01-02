@@ -8,6 +8,7 @@ import me.manga.kira.backend.complaint.domain.ComplaintAdminSearchCriteria
 import me.manga.kira.backend.complaint.domain.ComplaintDomainException
 import me.manga.kira.backend.complaint.domain.ComplaintFingerprints
 import me.manga.kira.backend.complaint.domain.ComplaintIdempotencyActorKind
+import me.manga.kira.backend.complaint.domain.ComplaintInstallation
 import me.manga.kira.backend.complaint.domain.ComplaintInstallationRepository
 import me.manga.kira.backend.complaint.domain.ComplaintKind
 import me.manga.kira.backend.complaint.domain.ComplaintOwnership
@@ -322,20 +323,22 @@ class AdminComplaintService(
 
     private fun lockModifiableBatch(targets: List<ComplaintBatchTarget>, dataScopeId: UUID): List<ComplaintRecord> {
         val locked = complaints.findByIdsInScopeForUpdate(targets.map { it.id }, dataScopeId).associateBy { it.id }
+        val ownerIds = targets.mapNotNull { locked[it.id]?.ownerReference }.distinct()
+        val ownersById = installations.findByIds(ownerIds)
         return targets.map { target ->
             val record = locked[target.id] ?: fail(HttpStatus.NOT_FOUND, "COMPLAINT_NOT_FOUND")
-            validateModifiableRecord(record, target.expectedVersion)
+            validateModifiableRecord(record, target.expectedVersion, ownersById)
             record
         }
     }
 
-    private fun validateModifiableRecord(record: ComplaintRecord, expectedVersion: Long) {
+    private fun validateModifiableRecord(record: ComplaintRecord, expectedVersion: Long, preloadedOwners: Map<UUID, ComplaintInstallation>? = null) {
         if (record.kind == ComplaintKind.NOTICE || record.ownership != ComplaintOwnership.INSTALLATION) {
             fail(HttpStatus.CONFLICT, "COMPLAINT_INVALID_TRANSITION")
         }
         val ownerId = record.ownerReference
         if (ownerId != null) {
-            val owner = installations.findById(ownerId)
+            val owner = if (preloadedOwners != null) preloadedOwners[ownerId] else installations.findById(ownerId)
             if (owner != null && owner.status == InstallationStatus.DELETION_PENDING) {
                 fail(HttpStatus.CONFLICT, "COMPLAINT_DELETION_PENDING")
             }

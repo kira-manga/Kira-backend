@@ -12,6 +12,7 @@ class SourceStudioCapabilitiesIT : AbstractAdminSourceIT() {
             status { isOk() }
             jsonPath("$.sourceSchemaVersion") { value(1) }
             jsonPath("$.catalogSchemaVersion") { value(1) }
+            jsonPath("$.catalogV3SchemaVersion") { value(2) }
             jsonPath("$.canonicalization") { value("kcj-1") }
             jsonPath("$.authorableEngines.length()") { value(1) }
             jsonPath("$.authorableEngines[0]") { value("generic") }
@@ -22,6 +23,8 @@ class SourceStudioCapabilitiesIT : AbstractAdminSourceIT() {
             jsonPath("$.dateStrategies[?(@ == 'iso')]") { exists() }
             jsonPath("$.paginationStrategies[0]") { value("page-number") }
             jsonPath("$.endpointFormats[?(@ == 'dilar-ecies-v16')]") { exists() }
+            jsonPath("$.defaultHeadersPolicies[0]") { value("none") }
+            jsonPath("$.defaultHeadersPolicies[1]") { value("browser") }
         }
     }
 }

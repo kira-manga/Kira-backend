@@ -336,6 +336,8 @@ class JdbcTutorialRepository(private val jdbc: JdbcTemplate, private val propert
         return jdbc.query("SELECT * FROM tutorial_media ORDER BY created_at DESC, id LIMIT ? OFFSET ?", MEDIA_MAPPER, limit, offset)
     }
 
+    override fun countMedia(): Long = jdbc.queryForObject("SELECT count(*) FROM tutorial_media", Long::class.java) ?: 0L
+
     override fun mediaReferenceCount(id: UUID): Int = jdbc.queryForObject(
         "SELECT count(*) FROM tutorial_revision_media WHERE media_id = ?",
         Int::class.java,

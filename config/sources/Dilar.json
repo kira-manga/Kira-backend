@@ -5,7 +5,6 @@
   "baseUrl": "https://dilar.tube",
   "imageBase": "https://dilar.tube/uploads",
   "previousHosts": [
-    "dilar.tube",
     "golden.rest"
   ],
   "engine": "generic",

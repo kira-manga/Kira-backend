@@ -54,6 +54,24 @@ class SourceChangesetIT : AbstractAdminSourceIT() {
         assertEquals(before + 1, snapshotCount(), "one changeset must create exactly one snapshot")
         assertEquals(1, publishedRevisionCount("Alpha"))
         assertEquals(1, publishedRevisionCount("Beta"))
+        val publishedAuditCount =
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM audit_log WHERE action = 'REVISION_PUBLISHED' AND detail ->> 'changesetId' = ?",
+                Long::class.java,
+                id,
+            )!!
+        assertEquals(2L, publishedAuditCount, "each published draft in a changeset must be audited with changesetId")
+        val validationRows =
+            jdbcTemplate.queryForObject(
+                """
+                SELECT count(*) FROM source_validation_results v
+                JOIN source_config_revisions r ON r.id = v.revision_id
+                JOIN source_configs s ON s.id = r.source_config_id
+                WHERE s.api IN ('Alpha', 'Beta') AND r.revision_number = 2 AND v.valid = true
+                """.trimIndent(),
+                Long::class.java,
+            )!!
+        assertEquals(4L, validationRows, "changeset apply must persist fresh validation results on top of creation rows")
         mockMvc.get("/api/v1/admin/source-changesets/$id") {
             header("Authorization", "Bearer $adminToken")
         }.andExpect {

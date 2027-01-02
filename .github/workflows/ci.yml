@@ -284,6 +284,7 @@ jobs:
             github_token=${{ secrets.KIRA_PACKAGES_READ_TOKEN }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          no-cache-filters: runtime
       - name: Allocate owned image scratch
         id: scratch
         run: python3 -B scripts/ci/image_release.py scratch

@@ -19,6 +19,7 @@ import me.manga.kira.backend.sourceconfig.domain.PublishedTierCatalogRepository
 import me.manga.kira.backend.sourceconfig.domain.RevisionRepository
 import me.manga.kira.backend.sourceconfig.domain.SourceConfigRepository
 import me.manga.kira.backend.sourceconfig.domain.SourceLifecycleStatus
+import me.manga.kira.backend.sourceconfig.domain.SourceRevision
 import me.manga.kira.backend.sourceconfig.domain.model.RemovedSourceEntry
 import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogEntry
 import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogFallbackEntry
@@ -126,7 +127,7 @@ class DocumentAssemblyService(
         val canonical = SourceConfigParser.canonicalDocument(document)
         val checksum = CanonicalJson.checksum(canonical)
         val previousRevision = publishedDocuments.latestPointer()
-        val previousChecksum = previousRevision?.let { publishedDocuments.findByRevision(it)?.checksum }
+        val previousChecksum = previousRevision?.let { publishedDocuments.findChecksumByRevision(it) }
         check(previousRevision == null || previousChecksum != null) { "latest document pointer has no snapshot" }
         val signature =
             documentSigner.sign(
@@ -163,8 +164,12 @@ class DocumentAssemblyService(
             )
 
         // Source-catalog v2 AND cohort-safe Tier-1 / Tier-2 (Catalog v3) manifests are materialized
-        // in the SAME transaction and share this revision.
-        val sortedAssembly = assemblySources.sortedWith(compareBy({ it.position }, { it.api }))
+        // in the SAME transaction and share this revision. Capabilities are recomputed dynamically
+        // from stored canonical JSON so pre-V17 or stale-analyzer revisions never stay pinned at Tier 1.
+        val sortedAssembly =
+            assemblySources
+                .sortedWith(compareBy({ it.position }, { it.api }))
+                .map(::refreshCapabilities)
         val catalogResult =
             materializeCatalog(
                 sortedAssembly = sortedAssembly,
@@ -498,11 +503,7 @@ class DocumentAssemblyService(
                 sourceSignature = sig,
             )
         }
-        val fallbackRev =
-            revisions.findHighestPublishedCompatibleRevision(
-                source.sourceConfigId,
-                SourceCapabilityAnalyzer.ENGINE_TIER_1,
-            )
+        val fallbackRev = resolveTier1FallbackRevision(source.sourceConfigId)
         if (fallbackRev != null) {
             val (keyId, sig) =
                 resolveRevisionSignature(
@@ -529,11 +530,7 @@ class DocumentAssemblyService(
     }
 
     private fun resolveTier1Fallback(source: AssemblySource): SourceCatalogFallbackEntry? {
-        val fallbackRev =
-            revisions.findHighestPublishedCompatibleRevision(
-                source.sourceConfigId,
-                SourceCapabilityAnalyzer.ENGINE_TIER_1,
-            ) ?: return null
+        val fallbackRev = resolveTier1FallbackRevision(source.sourceConfigId) ?: return null
         val (keyId, sig) =
             resolveRevisionSignature(
                 revisionId = fallbackRev.id,
@@ -551,6 +548,42 @@ class DocumentAssemblyService(
             sourceSigningKeyId = keyId,
             sourceSignature = sig,
         )
+    }
+
+    private fun refreshCapabilities(source: AssemblySource): AssemblySource {
+        val parsed = SourceConfigParser.parseCompatibleSource(source.canonicalContent)
+        val fresh = SourceCapabilityAnalyzer.analyze(parsed)
+        if (fresh.minEngineVersion == source.minEngineVersion && fresh.requiredCapabilities == source.requiredCapabilities) {
+            return source
+        }
+        if (source.sourceRevisionId != ZERO_UUID) {
+            revisions.updateCapabilities(source.sourceRevisionId, fresh.minEngineVersion, fresh.requiredCapabilities)
+        }
+        return source.copy(
+            minEngineVersion = fresh.minEngineVersion,
+            requiredCapabilities = fresh.requiredCapabilities,
+        )
+    }
+
+    private fun resolveTier1FallbackRevision(sourceConfigId: UUID): SourceRevision? {
+        while (true) {
+            val candidate =
+                revisions.findHighestPublishedCompatibleRevision(
+                    sourceConfigId,
+                    SourceCapabilityAnalyzer.ENGINE_TIER_1,
+                ) ?: return null
+            val parsed = SourceConfigParser.parseCompatibleSource(candidate.configCanonicalJson)
+            val fresh = SourceCapabilityAnalyzer.analyze(parsed)
+            if (fresh.minEngineVersion != candidate.minEngineVersion || fresh.requiredCapabilities != candidate.requiredCapabilities) {
+                revisions.updateCapabilities(candidate.id, fresh.minEngineVersion, fresh.requiredCapabilities)
+            }
+            if (fresh.minEngineVersion <= SourceCapabilityAnalyzer.ENGINE_TIER_1) {
+                return candidate.copy(
+                    minEngineVersion = fresh.minEngineVersion,
+                    requiredCapabilities = fresh.requiredCapabilities,
+                )
+            }
+        }
     }
 
     private fun resolveSourceSignature(source: AssemblySource): Pair<String, String> = resolveRevisionSignature(

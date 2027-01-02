@@ -14,6 +14,7 @@ import me.manga.kira.backend.user.domain.User
 import me.manga.kira.backend.user.domain.UserRepository
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
+import org.springframework.transaction.support.TransactionTemplate
 
 /**
  * Registration + login (PLAN §4.2, §6). Login enforces the throttle BEFORE verifying credentials
@@ -30,6 +31,7 @@ class AuthService(
     private val throttle: AuthThrottle,
     private val authProperties: KiraAuthProperties,
     private val audit: AuditService,
+    private val transactions: TransactionTemplate? = null,
 ) {
     /** Public self-registration → a USER. 403 when disabled; 429 when the per-IP limit is hit. */
     fun register(email: String, rawPassword: String, clientIp: String): User {
@@ -37,16 +39,21 @@ class AuthService(
             throw ForbiddenException("Registration is disabled.", code = "REGISTRATION_DISABLED")
         }
         throttle.checkRegistrationAllowed(clientIp)
-        val user = userService.createUser(email, rawPassword, Role.USER)
+        val prepared = userService.prepareUserCreation(email, rawPassword)
+        val persistAndAudit = {
+            val created = userService.persistPreparedUser(prepared.normalizedEmail, prepared.passwordHash, Role.USER)
+            // Self-registration has no authenticated actor (PLAN §5 — actor NULL = anonymous/system).
+            audit.record(
+                AuditAction.USER_REGISTERED,
+                AuditService.ENTITY_USER,
+                created.id.toString(),
+                mapOf("role" to created.role.name),
+                actorUserId = null,
+            )
+            created
+        }
+        val user = if (transactions != null) checkNotNull(transactions.execute { persistAndAudit() }) else persistAndAudit()
         log.info("User registered id={}", user.id)
-        // Self-registration has no authenticated actor (PLAN §5 — actor NULL = anonymous/system).
-        audit.record(
-            AuditAction.USER_REGISTERED,
-            AuditService.ENTITY_USER,
-            user.id.toString(),
-            mapOf("role" to user.role.name),
-            actorUserId = null,
-        )
         return user
     }
 

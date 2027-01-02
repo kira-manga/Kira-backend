@@ -22,6 +22,17 @@ class JdbcComplaintInstallationRepository(private val jdbc: JdbcTemplate) : Comp
         installationId,
     ).firstOrNull()
 
+    override fun findByIds(installationIds: Collection<UUID>): Map<UUID, ComplaintInstallation> {
+        val distinct = installationIds.distinct()
+        if (distinct.isEmpty()) return emptyMap()
+        val slots = distinct.joinToString(",") { "?" }
+        return jdbc.query(
+            "SELECT * FROM complaint_installations WHERE installation_id IN ($slots)",
+            MAPPER,
+            *distinct.toTypedArray(),
+        ).associateBy { it.installationId }
+    }
+
     override fun insert(installation: ComplaintInstallation): Boolean = try {
         jdbc.update(
             """

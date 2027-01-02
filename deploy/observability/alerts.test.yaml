@@ -349,6 +349,16 @@ tests:
     alert_rule_test:
       - {eval_time: 5m, alertname: KiraBackendUnavailable, exp_alerts: []}
 
+  - name: backend_unavailable_fires_when_targets_absent
+    input_series: []
+    alert_rule_test:
+      - {eval_time: 1m, alertname: KiraBackendUnavailable, exp_alerts: []}
+      - eval_time: 2m
+        alertname: KiraBackendUnavailable
+        exp_alerts:
+          - exp_labels: {job: kira-backend, severity: critical}
+            exp_annotations: {summary: "Kira backend is unavailable"}
+
   - name: backend_high_error_rate_fires_above_five_percent
     input_series:
       - series: 'http_server_requests_seconds_count{job="kira-backend",uri="/api/v1/sources",status="500"}'

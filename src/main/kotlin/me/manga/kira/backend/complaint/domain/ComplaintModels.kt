@@ -117,6 +117,11 @@ data class ComplaintStatsSnapshot(
 interface ComplaintInstallationRepository {
     fun findById(installationId: UUID, lock: Boolean = false): ComplaintInstallation?
 
+    fun findByIds(installationIds: Collection<UUID>): Map<UUID, ComplaintInstallation> = installationIds
+        .distinct()
+        .mapNotNull { id -> findById(id)?.let { id to it } }
+        .toMap()
+
     fun insert(installation: ComplaintInstallation): Boolean
 
     fun markDeleted(installationId: UUID, now: Instant): Boolean

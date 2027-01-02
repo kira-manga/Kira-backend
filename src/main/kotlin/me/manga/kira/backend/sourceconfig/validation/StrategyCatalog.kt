@@ -22,7 +22,7 @@ interface StrategyCatalog {
  * The server mirror of the app build's `DefaultStrategyRegistry` (PLAN §8 rules 12 & 15). The
  * whitelists are captured verbatim from the app (read 2026-07-11):
  *
- * - **transforms** — `sources/engine/.../internal/Transforms.kt` (16 names).
+ * - **transforms** — `sources/engine/.../internal/Transforms.kt` (17 names).
  * - **dateStrategies** — `sources/engine/.../DateStrategies.kt` (3 names).
  * - **pagination** — the app registry ships exactly `{"page-number"}`.
  * - **imageStrategies** — intentionally **EMPTY** (fail-closed; a Stage-1 capability). ANY
@@ -47,7 +47,7 @@ class ServerStrategyCatalog(
     override fun hasPagination(name: String): Boolean = name in paginationTypes
 
     companion object {
-        /** The app's transform whitelist — `Transforms.kt`, verbatim, 16 names (PLAN §8 rule 15). */
+        /** The app's transform whitelist — `Transforms.kt`, verbatim, 17 names (PLAN §8 rule 15). */
         val TRANSFORMS: Set<String> =
             linkedSetOf(
                 "trim",

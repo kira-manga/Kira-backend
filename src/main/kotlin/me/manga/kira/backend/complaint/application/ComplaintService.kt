@@ -154,7 +154,7 @@ class ComplaintService(
         )
         return executor.execute(context) {
             ensureOwnerActiveAndCapacity(installation, clientId)
-            val parent = complaints.findByIdInScope(parentId, installation.dataScopeId)
+            val parent = complaints.findByIdInScope(parentId, installation.dataScopeId, lock = true)
                 ?.takeIf { it.kind == ComplaintKind.NOTICE || it.ownerReference == installation.installationId }
                 ?: fail(HttpStatus.NOT_FOUND, "COMPLAINT_PARENT_NOT_FOUND")
             if (parent.kind == ComplaintKind.REPLY || parent.status == ComplaintStatus.CLOSED) {

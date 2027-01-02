@@ -65,6 +65,9 @@ interface PublishedDocumentRepository {
     /** A stored snapshot by its document revision, or null (admin `GET /documents/{revision}`). */
     fun findByRevision(revision: Long): PublishedDocument?
 
+    /** Targeted checksum lookup for [revision] without hydrating `document_json`. */
+    fun findChecksumByRevision(revision: Long): String?
+
     /** Metadata only, newest first, below the optional exclusive cursor; [limit] includes one lookahead row (at most 101). */
     fun findSummaryWindow(beforeRevision: Long?, limit: Int): List<PublishedDocumentSummary>
 }

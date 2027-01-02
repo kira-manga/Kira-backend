@@ -83,6 +83,8 @@ object EndpointRules {
         }
         if (endpoint.url.isBlank()) {
             findings.error(ValidationCodes.ENDPOINT_URL_BLANK, "$path.url", "endpoint '$verb' url must be non-blank.")
+        } else {
+            checkEndpointUrl(endpoint.url, "$path.url", findings)
         }
         // Raw {query} is forbidden — the engine only substitutes {queryEncoded} / {queryJson}.
         if (endpoint.url.contains(RAW_QUERY)) {
@@ -162,8 +164,41 @@ object EndpointRules {
         }
     }
 
+    private fun checkEndpointUrl(url: String, path: String, findings: Findings) {
+        if (TEMPLATE_URL_PREFIXES.any { url.startsWith(it) }) {
+            val authority = url.substringBefore('/').substringBefore('?').substringBefore('#')
+            if ('@' in authority) {
+                findings.error(
+                    ValidationCodes.URL_USERINFO_FORBIDDEN,
+                    path,
+                    "URL must not contain user-info.",
+                )
+            }
+            return
+        }
+        val substituted = URL_PLACEHOLDER_REGEX.replace(url, "x")
+        val beforeErrors = findings.errors.size
+        UrlSafety.check(substituted, path, findings)
+        val authority =
+            substituted
+                .substringAfter("://", missingDelimiterValue = "")
+                .substringBefore('/')
+                .substringBefore('?')
+                .substringBefore('#')
+        val reportedUserInfo = findings.errors.drop(beforeErrors).any { it.code == ValidationCodes.URL_USERINFO_FORBIDDEN }
+        if ('@' in authority && !reportedUserInfo) {
+            findings.error(
+                ValidationCodes.URL_USERINFO_FORBIDDEN,
+                path,
+                "URL must not contain user-info.",
+            )
+        }
+    }
+
     /** The literal raw-query token forbidden in url/jsonBody (`{queryEncoded}`/`{queryJson}` are OK). */
     private const val RAW_QUERY = "{query}"
+    private val TEMPLATE_URL_PREFIXES = listOf("{baseUrl}", "{imageBase}", "{itemUrl}", "{chapterUrl}")
+    private val URL_PLACEHOLDER_REGEX = Regex("\\{[^{}]+\\}")
 }
 
 /** HTTP method-variant helpers shared by rule 14 (endpoints) and rule 24 (filters). PLAN §8. */

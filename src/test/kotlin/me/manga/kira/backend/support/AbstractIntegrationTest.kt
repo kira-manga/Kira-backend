@@ -2,6 +2,8 @@ package me.manga.kira.backend.support
 
 import me.manga.kira.backend.security.AuthThrottleService
 import me.manga.kira.backend.sourceconfig.application.ClientCatalogQueryService
+import me.manga.kira.backend.sourceconfig.application.OpenSourceRepositoryProjectionService
+import me.manga.kira.backend.sourceconfig.application.SourceQueryService
 import me.manga.kira.backend.sourceconfig.application.TierCatalogQueryService
 import org.junit.jupiter.api.BeforeEach
 import org.springframework.beans.factory.annotation.Autowired
@@ -61,6 +63,12 @@ abstract class AbstractIntegrationTest {
     @Autowired
     protected lateinit var tierCatalogQueryService: TierCatalogQueryService
 
+    @Autowired
+    protected lateinit var sourceQueryService: SourceQueryService
+
+    @Autowired
+    protected lateinit var openSourceRepositoryProjectionService: OpenSourceRepositoryProjectionService
+
     @BeforeEach
     fun resetState() {
         // 1) Break the pointer/self references that would block RESTRICT deletes.
@@ -110,11 +118,14 @@ abstract class AbstractIntegrationTest {
         jdbcTemplate.update("DELETE FROM complaints")
         jdbcTemplate.update("DELETE FROM complaint_installations")
         jdbcTemplate.update("DELETE FROM users")
+        jdbcTemplate.update("UPDATE security_state SET updated_at = now() WHERE id = 1")
         // 3) Fresh sequence state (last_value NULL → next = START value 100).
         jdbcTemplate.execute("ALTER SEQUENCE seq_document_revision RESTART")
         authThrottleService.clearAll()
         clientCatalogQueryService.invalidateCache()
         tierCatalogQueryService.invalidateCache()
+        sourceQueryService.invalidateCache()
+        openSourceRepositoryProjectionService.invalidateCache()
         if (Files.isDirectory(tutorialMediaDirectory)) {
             Files.list(tutorialMediaDirectory).use { entries ->
                 entries.forEach { entry -> entry.toFile().deleteRecursively() }

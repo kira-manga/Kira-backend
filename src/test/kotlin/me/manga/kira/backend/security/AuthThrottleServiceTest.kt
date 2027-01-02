@@ -1,7 +1,9 @@
 package me.manga.kira.backend.security
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import me.manga.kira.backend.common.exception.TooManyRequestsException
 import me.manga.kira.backend.config.KiraSecurityProperties
+import me.manga.kira.backend.observability.KiraMetrics
 import me.manga.kira.backend.support.MutableClock
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -166,6 +168,45 @@ class AuthThrottleServiceTest {
         assertEquals(Duration.ofSeconds(30), KiraSecurityProperties.Throttle().loginAttemptTtl)
         assertDoesNotThrow { KiraSecurityProperties.Throttle(maxEntries = 2, loginAttemptTtl = Duration.ofMillis(1)) }
         assertDoesNotThrow { KiraSecurityProperties.Throttle(loginAttemptTtl = Duration.ofMinutes(5)) }
+    }
+
+    @Test
+    fun `throttled rejections emit blocked metrics on every login registration and capacity 429`() {
+        val registry = SimpleMeterRegistry()
+        val service =
+            AuthThrottleService(
+                KiraSecurityProperties(
+                    throttle =
+                    KiraSecurityProperties.Throttle(
+                        maxEntries = 3,
+                        loginFailureThreshold = 1,
+                        loginIpFailureThreshold = 10,
+                        loginInitialBlock = Duration.ofSeconds(60),
+                        registrationMaxPerWindow = 1,
+                        registrationWindow = Duration.ofSeconds(60),
+                    ),
+                ),
+                clock,
+                KiraMetrics(registry),
+            )
+        service.fail(EMAIL)
+        repeat(2) { assertThrows<TooManyRequestsException> { service.beginLoginAttempt(EMAIL, IP) } }
+        service.checkRegistrationAllowed("192.0.2.50")
+        repeat(2) { assertThrows<TooManyRequestsException> { service.checkRegistrationAllowed("192.0.2.50") } }
+        assertThrows<TooManyRequestsException> { service.beginLoginAttempt("other@example.com", "192.0.2.51") }
+
+        assertEquals(
+            2.0,
+            registry.counter("kira_auth_throttle_events_total", "dimension", "login", "outcome", "blocked").count(),
+        )
+        assertEquals(
+            2.0,
+            registry.counter("kira_auth_throttle_events_total", "dimension", "registration", "outcome", "blocked").count(),
+        )
+        assertEquals(
+            1.0,
+            registry.counter("kira_auth_throttle_events_total", "dimension", "capacity", "outcome", "blocked").count(),
+        )
     }
 
     private fun service(config: KiraSecurityProperties.Throttle) = AuthThrottleService(KiraSecurityProperties(throttle = config), clock)

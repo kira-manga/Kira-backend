@@ -55,6 +55,7 @@ interface TutorialRepository {
     fun listMedia(): List<StoredMedia>
     fun listMedia(limit: Int): List<StoredMedia>
     fun listMedia(limit: Int, offset: Int): List<StoredMedia>
+    fun countMedia(): Long
     fun mediaReferenceCount(id: UUID): Int
     fun deleteMedia(id: UUID): Boolean
     fun countInvalidPublishedTutorialReferences(): Int

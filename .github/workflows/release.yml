@@ -116,6 +116,7 @@ jobs:
             github_token=${{ secrets.KIRA_PACKAGES_READ_TOKEN }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          no-cache-filters: runtime
       - name: Production-profile container smoke check
         env:
           BUILDX_IMAGE_ID: ${{ steps.candidate_image.outputs.imageid }}
@@ -228,6 +229,7 @@ jobs:
             github_token=${{ secrets.KIRA_PACKAGES_READ_TOKEN }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          no-cache-filters: runtime
       - name: Production-profile container smoke check on exact release image
         env:
           BUILDX_IMAGE_ID: ${{ steps.build_image.outputs.imageid }}

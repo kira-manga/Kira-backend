@@ -181,8 +181,18 @@ class SecurityConfig(private val environment: Environment) {
         if (properties.allowedOrigins.isNotEmpty()) {
             val configuration = CorsConfiguration()
             configuration.allowedOrigins = properties.allowedOrigins
-            configuration.allowedMethods = listOf("GET", "POST", "OPTIONS")
-            configuration.allowedHeaders = listOf("Authorization", "Content-Type", "If-None-Match", "X-Request-Id")
+            configuration.allowedMethods = listOf("GET", "POST", "PUT", "DELETE", "OPTIONS")
+            configuration.allowedHeaders =
+                listOf(
+                    "Authorization",
+                    "Content-Type",
+                    "If-None-Match",
+                    "If-Match",
+                    "X-Request-Id",
+                    "X-Kira-Admin-Step-Up",
+                    "X-Kira-Bootstrap-Confirmation",
+                    "X-Kira-Reconciliation-Confirmation",
+                )
             configuration.exposedHeaders =
                 listOf(
                     "ETag",
@@ -200,6 +210,9 @@ class SecurityConfig(private val environment: Environment) {
                     "X-Source-Revision",
                     "X-Source-Checksum",
                     "X-Source-Canon-Version",
+                    "X-Kira-History-Next-Before",
+                    "X-Kira-Admin-Step-Up-Grant-Id",
+                    "X-Total-Count",
                     "X-Request-Id",
                     "Retry-After",
                 )

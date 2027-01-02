@@ -8,9 +8,11 @@ import me.manga.kira.backend.common.exception.ValidationFailedException
 import me.manga.kira.backend.sourceconfig.SourceConfigFixtures
 import me.manga.kira.backend.sourceconfig.domain.model.EndpointSpec
 import me.manga.kira.backend.sourceconfig.domain.model.FieldSpec
+import me.manga.kira.backend.sourceconfig.domain.model.TransformSpec
 import me.manga.kira.backend.sourceconfig.parsing.SourceConfigParser
 import me.manga.kira.backend.sourceconfig.validation.ValidationCodes
 import me.manga.kira.backend.sourceconfig.validation.rules.ComplexityRules
+import me.manga.kira.backend.sourceconfig.validation.rules.FieldRules
 import me.manga.kira.source.contracts.SourceChapter
 import me.manga.kira.source.contracts.SourceDetails
 import me.manga.kira.source.contracts.SourceEngineResult
@@ -60,6 +62,51 @@ class SourcePreviewControllerTest {
                 }
             assertEquals(422, failure.status.value())
             assertTrue(failure.errors.any { it.code == ValidationCodes.SOURCE_COMPLEXITY_EXCEEDED })
+            assertFalse(invoked.get())
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun `preview rejects invalid or oversized regex transforms via FieldRules before invoking the engine`() {
+        val oversizedPattern = "a".repeat(FieldRules.MAX_REGEX_PATTERN_LENGTH + 1)
+        val badRegexSource =
+            SourceConfigFixtures.validGenericSource("BadRegexPreview").copy(
+                fields =
+                mapOf(
+                    "item.title" to
+                        FieldSpec(
+                            path = "title",
+                            transform = listOf(TransformSpec(fn = "regex-replace", args = mapOf("pattern" to oversizedPattern, "replacement" to ""))),
+                        ),
+                ),
+            )
+        val invoked = AtomicBoolean(false)
+        val executor = Executors.newSingleThreadExecutor()
+        val controller =
+            SourcePreviewController(
+                timeout = Duration.ofSeconds(1),
+                executor = executor,
+                executeEngine = { _, _ ->
+                    invoked.set(true)
+                    SourcePreviewController.PreviewExecution(SourceEngineResult.Success(emptyList<Any>()), null)
+                },
+            )
+        try {
+            val failure =
+                assertThrows<ValidationFailedException> {
+                    runBlocking {
+                        controller.preview(
+                            SourcePreviewRequest(
+                                sourceJson = SourceConfigParser.canonicalSource(badRegexSource),
+                                operation = "home",
+                            ),
+                        )
+                    }
+                }
+            assertEquals(422, failure.status.value())
+            assertTrue(failure.errors.any { it.code == ValidationCodes.FIELD_REGEX_INVALID })
             assertFalse(invoked.get())
         } finally {
             controller.shutdown()

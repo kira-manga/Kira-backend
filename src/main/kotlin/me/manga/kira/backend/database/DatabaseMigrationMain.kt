@@ -12,7 +12,7 @@ object DatabaseMigrationMain {
         val requireTls = System.getenv("KIRA_MIGRATION_REQUIRE_TLS")?.toBooleanStrictOrNull() ?: true
         require(url.startsWith("jdbc:postgresql://")) { "Migration database must be PostgreSQL" }
         if (requireTls) {
-            require(url.substringAfter('?', "").split('&').any { it.equals("sslmode=verify-full", ignoreCase = true) }) {
+            require(hasStrictVerifyFullSslMode(url)) {
                 "Migration PostgreSQL must use sslmode=verify-full"
             }
         }
@@ -29,6 +29,15 @@ object DatabaseMigrationMain {
                 .load()
                 .migrate()
         println("Database migration complete; applied=${result.migrationsExecuted} target=${result.targetSchemaVersion}")
+    }
+
+    internal fun hasStrictVerifyFullSslMode(jdbcUrl: String): Boolean {
+        val sslModes =
+            jdbcUrl
+                .substringAfter('?', "")
+                .split('&')
+                .filter { it.startsWith("sslmode=", ignoreCase = true) }
+        return sslModes.size == 1 && sslModes.single().equals("sslmode=verify-full", ignoreCase = true)
     }
 
     private fun requiredEnvironment(name: String): String = requireNotNull(System.getenv(name)?.takeIf { it.isNotBlank() }) {

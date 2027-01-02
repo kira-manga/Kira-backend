@@ -60,9 +60,16 @@ class SourceDocumentController(
 
     /** Discovery aid for planned rotation. Clients pin accepted keys and never trust this list alone. */
     @GetMapping("/signing-keys")
-    fun signingKeys(): SigningKeysResponse = SigningKeysResponse(
-        format = DocumentSignatureCodec.FORMAT,
-        algorithm = DocumentSignatureCodec.ALGORITHM,
-        keys = documentSigner.publicKeys(),
-    )
+    fun signingKeys(): ResponseEntity<SigningKeysResponse> = ResponseEntity
+        .ok()
+        .header(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)
+        .header(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
+        .contentType(DocumentResponseWriter.JSON_UTF8)
+        .body(
+            SigningKeysResponse(
+                format = DocumentSignatureCodec.FORMAT,
+                algorithm = DocumentSignatureCodec.ALGORITHM,
+                keys = documentSigner.publicKeys(),
+            ),
+        )
 }
