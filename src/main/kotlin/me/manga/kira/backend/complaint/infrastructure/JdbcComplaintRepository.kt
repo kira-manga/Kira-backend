@@ -118,23 +118,24 @@ class JdbcComplaintRepository(private val jdbc: JdbcTemplate) : ComplaintReposit
             { rs -> ownershipMap[ComplaintOwnership.valueOf(rs.getString("ownership"))] = rs.getLong("cnt") },
             dataScopeId,
         )
-        val allVersions = jdbc.query(
+        val buckets = jdbc.query(
             """
             SELECT app_version, count(*) AS cnt
             FROM complaints
             WHERE data_scope_id = ?
             GROUP BY app_version
             ORDER BY cnt DESC, app_version COLLATE "C" ASC NULLS FIRST
+            LIMIT ?
             """.trimIndent(),
             { rs, _ -> AppVersionBucket(rs.getString("app_version"), rs.getLong("cnt")) },
             dataScopeId,
+            MAX_VERSION_BUCKETS,
         )
-        val buckets = allVersions.take(MAX_VERSION_BUCKETS)
-        val otherCount = allVersions.drop(MAX_VERSION_BUCKETS).sumOf { it.count }
         val byStatus = ORDERED_STATUSES.map { StatusCount(it, statusMap[it] ?: 0L) }
         val byType = ORDERED_TYPES.map { TypeCount(it, typeMap[it] ?: 0L) }
         val byOwnership = ORDERED_OWNERSHIPS.map { OwnershipCount(it, ownershipMap[it] ?: 0L) }
         val total = byOwnership.sumOf { it.count }
+        val otherCount = (total - buckets.sumOf { it.count }).coerceAtLeast(0L)
         return ComplaintStatsSnapshot(
             dataScopeId = dataScopeId,
             total = total,

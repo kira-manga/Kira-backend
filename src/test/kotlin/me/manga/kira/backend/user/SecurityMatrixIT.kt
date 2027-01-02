@@ -355,6 +355,16 @@ constructor(
                 "POST" to "/api/v1/admin/users/$RANDOM_ID/enable",
                 "POST" to "/api/v1/admin/users/$RANDOM_ID/disable",
                 "POST" to "/api/v1/admin/users/$RANDOM_ID/reset-password",
+                "GET" to "/api/v1/admin/audit",
+                "GET" to "/api/v1/admin/source-studio/capabilities",
+                "GET" to "/api/v1/admin/tutorials",
+                "POST" to "/api/v1/admin/tutorials",
+                "GET" to "/api/v1/admin/tutorial-categories",
+                "POST" to "/api/v1/admin/tutorial-categories",
+                "GET" to "/api/v1/admin/tutorial-media",
+                "GET" to "/api/v1/admin/complaints/stats?dataScopeId=$RANDOM_ID",
+                "POST" to "/api/v1/admin/complaints/search",
+                "GET" to "/api/v1/admin/complaints/$RANDOM_ID?dataScopeId=$RANDOM_ID",
             )
 
         /** Authenticated (USER or ADMIN) routes — §4.2 `/auth/me` + §4.6 completions. */
@@ -366,15 +376,20 @@ constructor(
                 "GET" to "/api/v1/completions",
             )
 
-        /** Public, no-auth read surface — §4.1 + v2/v3 catalogs. */
+        /** Public, no-auth read surface — §4.1 + v2/v3 catalogs + tutorials + open repo. */
         val PUBLIC_GET_ROUTES: List<String> =
             listOf(
                 "/api/v1/source-config/document",
                 "/api/v1/source-config/document/meta",
+                "/api/v1/source-config/signing-keys",
                 "/api/v1/sources",
                 "/api/v1/sources/X",
                 "/api/v2/source-config/manifest",
                 "/api/v3/source-config/manifest",
+                "/api/v3/source-config/open-repository.json",
+                "/api/v1/tutorial-categories",
+                "/api/v1/tutorials",
+                "/api/v1/tutorial-media/$RANDOM_ID",
             )
 
         /** OpenAPI paths guarded by the §6 matrix (ADMIN-only outside dev). */

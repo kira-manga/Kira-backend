@@ -15,6 +15,8 @@ import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.post
+import java.sql.Timestamp
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -218,11 +220,13 @@ constructor(
     @Test
     fun `list is paginated and newest first`() {
         val token = registerAndLogin("completion-list@example.com")
-        post(token, "first")
-        Thread.sleep(5) // distinct created_at so DESC ordering is deterministic
-        post(token, "second")
-        Thread.sleep(5)
-        post(token, "third")
+        val firstId = UUID.fromString(post(token, "first").get("id").asText())
+        val secondId = UUID.fromString(post(token, "second").get("id").asText())
+        val thirdId = UUID.fromString(post(token, "third").get("id").asText())
+        val base = Instant.parse("2026-09-20T12:00:00Z")
+        jdbcTemplate.update("UPDATE completion_requests SET created_at = ? WHERE id = ?", Timestamp.from(base), firstId)
+        jdbcTemplate.update("UPDATE completion_requests SET created_at = ? WHERE id = ?", Timestamp.from(base.plusSeconds(1)), secondId)
+        jdbcTemplate.update("UPDATE completion_requests SET created_at = ? WHERE id = ?", Timestamp.from(base.plusSeconds(2)), thirdId)
 
         val page0 = list(token, "?page=0&size=2")
         assertEquals(3, page0.get("total").asLong())

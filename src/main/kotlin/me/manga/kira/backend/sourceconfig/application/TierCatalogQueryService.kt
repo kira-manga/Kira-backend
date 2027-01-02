@@ -30,19 +30,30 @@ class TierCatalogQueryService(
         }
     }
     private val cacheLock = Any()
-    private val verifiedByTierAndPointer = lruMap<Pair<Int, Long>, PublishedTierCatalog>(MAX_CACHE_ENTRIES)
+    private val verifiedByTierAndRevision = lruMap<Pair<Int, Long>, PublishedTierCatalog>(MAX_CACHE_ENTRIES)
+    private val verifiedFallbackByKey = lruMap<Triple<Int, Long, String>, PublishedTierCatalog>(MAX_CACHE_ENTRIES)
 
     fun latestForEngineVersion(engineVersion: Int): PublishedTierCatalog? {
         val tier = resolveTier(engineVersion)
         return guarded {
             val resolved = readOnlyRepeatableRead {
                 val pointer = documents.latestPointer() ?: return@readOnlyRepeatableRead Resolved.None
-                val cached = synchronized(cacheLock) { verifiedByTierAndPointer[tier to pointer] }
-                if (cached != null) {
-                    Resolved.Cached(cached)
+                val exactCached = synchronized(cacheLock) { verifiedByTierAndRevision[tier to pointer] }
+                if (exactCached != null) {
+                    Resolved.Cached(exactCached)
                 } else {
                     val loaded = tierCatalogs.findByTierAndRevision(tier, pointer) ?: tierCatalogs.findLatestForTier(tier)
-                    if (loaded == null) Resolved.None else Resolved.Loaded(pointer, loaded)
+                    when {
+                        loaded == null -> Resolved.None
+
+                        loaded.catalogRevision != pointer -> {
+                            val key = Triple(tier, loaded.catalogRevision, loaded.manifestChecksum)
+                            val fallbackCached = synchronized(cacheLock) { verifiedFallbackByKey[key] }
+                            if (fallbackCached != null) Resolved.Cached(fallbackCached) else Resolved.Loaded(pointer, loaded)
+                        }
+
+                        else -> Resolved.Loaded(pointer, loaded)
+                    }
                 }
             }
             when (resolved) {
@@ -53,7 +64,11 @@ class TierCatalogQueryService(
                 is Resolved.Loaded -> {
                     verifier.verifyTierCatalog(resolved.catalog, expectedSchemaVersion = expectedSchemaForTier(tier))
                     synchronized(cacheLock) {
-                        verifiedByTierAndPointer[tier to resolved.pointer] = resolved.catalog
+                        if (resolved.catalog.catalogRevision == resolved.pointer) {
+                            verifiedByTierAndRevision[tier to resolved.pointer] = resolved.catalog
+                        } else {
+                            verifiedFallbackByKey[Triple(tier, resolved.catalog.catalogRevision, resolved.catalog.manifestChecksum)] = resolved.catalog
+                        }
                     }
                     resolved.catalog
                 }
@@ -62,12 +77,14 @@ class TierCatalogQueryService(
     }
 
     fun invalidateCache() = synchronized(cacheLock) {
-        verifiedByTierAndPointer.clear()
+        verifiedByTierAndRevision.clear()
+        verifiedFallbackByKey.clear()
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     fun onCatalogPublished(event: CatalogPublishedEvent) = synchronized(cacheLock) {
-        verifiedByTierAndPointer.keys.removeIf { it.second == event.revision }
+        verifiedByTierAndRevision.keys.removeIf { it.second == event.revision }
+        verifiedFallbackByKey.keys.removeIf { it.second == event.revision }
     }
 
     private fun <T> readOnlyRepeatableRead(block: () -> T): T = if (readOnlyTransactions != null) {

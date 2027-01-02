@@ -3,6 +3,7 @@ package me.manga.kira.backend.sourceconfig.api
 import jakarta.servlet.http.HttpServletResponse
 import me.manga.kira.backend.common.exception.BadRequestException
 import me.manga.kira.backend.sourceconfig.application.NoPublishedDocumentException
+import me.manga.kira.backend.sourceconfig.application.OpenSourceRepositoryProjectionService
 import me.manga.kira.backend.sourceconfig.application.SourceCatalogQueryService
 import me.manga.kira.backend.sourceconfig.application.SourceNotFoundException
 import me.manga.kira.backend.sourceconfig.application.TierCatalogQueryService
@@ -27,6 +28,7 @@ import java.nio.charset.StandardCharsets
 class SourceCatalogV3Controller(
     private val tierCatalogQueryService: TierCatalogQueryService,
     private val sourceCatalogQueryService: SourceCatalogQueryService,
+    private val openRepositoryProjectionService: OpenSourceRepositoryProjectionService,
     private val v2Writer: SourceCatalogV2ResponseWriter,
 ) {
     @GetMapping("/manifest")
@@ -68,6 +70,28 @@ class SourceCatalogV3Controller(
         }
 
         val bytes = catalog.manifestJson.toByteArray(StandardCharsets.UTF_8)
+        response.status = HttpStatus.OK.value()
+        response.contentType = DocumentResponseWriter.JSON_UTF8.toString()
+        response.setContentLength(bytes.size)
+        response.outputStream.write(bytes)
+        response.outputStream.flush()
+    }
+
+    @GetMapping("/open-repository.json")
+    fun openRepository(@RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?, response: HttpServletResponse) {
+        val projection = openRepositoryProjectionService.latest() ?: throw NoPublishedDocumentException()
+        response.setHeader(HttpHeaders.ETAG, "\"${projection.checksum}\"")
+        response.setHeader(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)
+        response.setHeader(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
+        response.setHeader(DocumentResponseWriter.HEADER_CONFIG_REVISION, projection.catalogRevision.toString())
+        response.setHeader(DocumentResponseWriter.HEADER_CONFIG_CHECKSUM, projection.checksum)
+
+        if (IfNoneMatchMatcher.matches(ifNoneMatch, projection.checksum)) {
+            response.status = HttpStatus.NOT_MODIFIED.value()
+            return
+        }
+
+        val bytes = projection.json.toByteArray(StandardCharsets.UTF_8)
         response.status = HttpStatus.OK.value()
         response.contentType = DocumentResponseWriter.JSON_UTF8.toString()
         response.setContentLength(bytes.size)

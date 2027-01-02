@@ -91,7 +91,7 @@
           "fn": "regex-replace",
           "args": {
             "pattern": "^(\\d+)\\.(\\d)\\d*$",
-            "replacement": "$1$2"
+            "replacement": "$1.$2"
           }
         },
         {
@@ -213,7 +213,7 @@
           "fn": "regex-replace",
           "args": {
             "pattern": "^(\\d+)\\.(\\d)\\d*$",
-            "replacement": "$1$2"
+            "replacement": "$1.$2"
           }
         },
         {

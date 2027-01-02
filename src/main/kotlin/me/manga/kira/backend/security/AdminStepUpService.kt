@@ -10,7 +10,6 @@ import me.manga.kira.backend.user.domain.UserRepository
 import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.stereotype.Service
 import org.springframework.transaction.TransactionDefinition
-import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionTemplate
 import java.security.SecureRandom
 import java.time.Clock
@@ -76,9 +75,11 @@ class AdminStepUpService(
         }
     }
 
-    @Transactional
     fun requireSourceMutation(userId: UUID, token: String?) {
-        val grantId = consumeScoped(userId, token, SOURCE_ADMIN_MUTATION_SCOPE)
+        val requiresNew = TransactionTemplate(requireNotNull(transactions.transactionManager)).apply {
+            propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
+        }
+        val grantId = requiresNew.execute { consumeScoped(userId, token, SOURCE_ADMIN_MUTATION_SCOPE) }
         if (grantId == null) {
             throw UnauthorizedException(
                 "A fresh admin password verification is required.",

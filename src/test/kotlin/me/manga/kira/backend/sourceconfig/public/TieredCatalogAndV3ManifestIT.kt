@@ -7,14 +7,17 @@ import me.manga.kira.backend.config.KiraClientCatalogProperties.TierVersionBindi
 import me.manga.kira.backend.sourceconfig.InitialSourceCatalogFixtures
 import me.manga.kira.backend.sourceconfig.SourceConfigFixtures
 import me.manga.kira.backend.sourceconfig.admin.AbstractAdminSourceIT
+import me.manga.kira.backend.sourceconfig.api.DocumentResponseWriter
 import me.manga.kira.backend.sourceconfig.api.SourceCatalogV3Controller
 import me.manga.kira.backend.sourceconfig.application.ClientCatalogQueryService
+import me.manga.kira.backend.sourceconfig.application.OpenSourceRepositoryProjectionService
 import me.manga.kira.backend.sourceconfig.application.SourceCapabilityAnalyzer
 import me.manga.kira.backend.sourceconfig.application.StoredCatalogPairVerifier
 import me.manga.kira.backend.sourceconfig.domain.PublishedDocumentRepository
 import me.manga.kira.backend.sourceconfig.domain.PublishedSourceCatalogRepository
 import me.manga.kira.backend.sourceconfig.domain.PublishedTierCatalogRepository
 import me.manga.kira.backend.sourceconfig.domain.model.EndpointSpec
+import me.manga.kira.backend.sourceconfig.domain.model.OpenSourceRepositoryManifest
 import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogEntry
 import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogFallbackEntry
 import me.manga.kira.backend.sourceconfig.domain.model.SourceCatalogManifest
@@ -441,6 +444,103 @@ class TieredCatalogAndV3ManifestIT : AbstractAdminSourceIT() {
         assertEquals(1, tier1Parsed.sources.first { it.api == "DilarV2" }.sourceRevision)
         assertEquals(2, currentParsed.sources.first { it.api == "DilarV2" }.sourceRevision)
         assertEquals(receipt.catalogChecksum, baselineForUnknown.checksum)
+    }
+
+    @Test
+    fun `dynamic capability re-analysis at publish and assembly refreshes stale pre-V17 Tier-1 rows`() {
+        bootstrapInitialCatalog()
+        val staleTier2 =
+            SourceConfigFixtures.validGenericSource("StaleTier2").copy(
+                endpoints = SourceConfigFixtures.validGenericSource("StaleTier2").endpoints - "featured",
+            )
+        createSource(staleTier2).andExpect { status { isCreated() } }
+        // Simulate a pre-V17 / stale-analyzer draft pinned at min_engine_version = 1.
+        jdbcTemplate.update(
+            """
+            UPDATE source_config_revisions r
+            SET min_engine_version = 1, required_capabilities = '[]'::jsonb
+            FROM source_configs s
+            WHERE r.source_config_id = s.id AND s.api = 'StaleTier2'
+            """.trimIndent(),
+        )
+
+        publish("StaleTier2", 1).andExpect { status { isOk() } }
+
+        val refreshedVersion =
+            jdbcTemplate.queryForObject(
+                """
+                SELECT r.min_engine_version FROM source_config_revisions r
+                JOIN source_configs s ON s.id = r.source_config_id
+                WHERE s.api = 'StaleTier2' AND r.revision_number = 1
+                """.trimIndent(),
+                Int::class.java,
+            )!!
+        assertEquals(2, refreshedVersion, "publish/assembly must refresh stale revision capabilities in DB")
+
+        val tier1 = servedJson.decodeFromString(SourceCatalogManifest.serializer(), fetchV3Manifest(engineVersion = 1).body)
+        val v3 = servedJson.decodeFromString(SourceCatalogV3Manifest.serializer(), fetchV3Manifest(engineVersion = 2).body)
+        assertFalse(tier1.sources.any { it.api == "StaleTier2" }, "stale Tier-2 revision must never leak into Tier-1")
+        val v3Entry = v3.sources.first { it.api == "StaleTier2" }
+        assertEquals(2, v3Entry.minEngineVersion)
+        assertEquals(listOf(SourceCapabilityAnalyzer.CAP_ENDPOINT_OPTIONAL_FEATURED), v3Entry.requiredCapabilities)
+    }
+
+    @Test
+    fun `open-repository json projects active generic Tier-2 sources with ETag and 304 support`() {
+        mockMvc.get("/api/v3/source-config/open-repository.json").andExpect {
+            status { isNotFound() }
+            jsonPath("$.errors[0].code") { value("NO_PUBLISHED_DOCUMENT") }
+        }
+
+        bootstrapInitialCatalog()
+        val adultTier2 =
+            SourceConfigFixtures.validGenericSource("OpenAdult").copy(
+                siteState = "ADULT_18_PLUS",
+                defaultHeadersPolicy = "browser",
+            )
+        createSource(adultTier2).andExpect { status { isCreated() } }
+        publish("OpenAdult", 1).andExpect { status { isOk() } }
+
+        val disabledSource = SourceConfigFixtures.validGenericSource("OpenDisabled")
+        createSource(disabledSource).andExpect { status { isCreated() } }
+        publish("OpenDisabled", 1).andExpect { status { isOk() } }
+        disable("OpenDisabled").andExpect { status { isOk() } }
+
+        val response =
+            mockMvc.get("/api/v3/source-config/open-repository.json")
+                .andExpect {
+                    status { isOk() }
+                    header { string(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE) }
+                    header { string(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE) }
+                    header { exists(HttpHeaders.ETAG) }
+                }.andReturn().response
+
+        val manifest = servedJson.decodeFromString(OpenSourceRepositoryManifest.serializer(), response.contentAsString)
+        assertEquals(OpenSourceRepositoryProjectionService.FORMAT_VERSION, manifest.formatVersion)
+        assertEquals(OpenSourceRepositoryProjectionService.KIND, manifest.kind)
+        assertEquals(OpenSourceRepositoryProjectionService.OFFICIAL_REPO_ID, manifest.repo.id)
+        assertEquals(OpenSourceRepositoryProjectionService.OFFICIAL_REPO_NAME, manifest.repo.name)
+        assertFalse(manifest.sources.any { it.id == "OpenDisabled" }, "disabled sources must be excluded from open-repository projection")
+        val adultEntry = manifest.sources.first { it.id == "OpenAdult" }
+        assertTrue(adultEntry.nsfw)
+        assertEquals("1", adultEntry.version)
+        assertEquals(2, adultEntry.minEngineVersion)
+        assertEquals(listOf(SourceCapabilityAnalyzer.CAP_FIELD_DEFAULT_HEADERS_POLICY), adultEntry.requiredCapabilities)
+        assertEquals("OpenAdult", adultEntry.config.api)
+
+        val etag = requireNotNull(response.getHeader(HttpHeaders.ETAG))
+        mockMvc.get("/api/v3/source-config/open-repository.json") {
+            header(HttpHeaders.IF_NONE_MATCH, etag)
+        }.andExpect {
+            status { isNotModified() }
+            content { string("") }
+        }
+        mockMvc.get("/api/v3/source-config/open-repository.json") {
+            header(HttpHeaders.IF_NONE_MATCH, "W/$etag")
+        }.andExpect {
+            status { isNotModified() }
+            content { string("") }
+        }
     }
 
     private fun fetchV3Manifest(engineVersion: Int): ManifestResponse {

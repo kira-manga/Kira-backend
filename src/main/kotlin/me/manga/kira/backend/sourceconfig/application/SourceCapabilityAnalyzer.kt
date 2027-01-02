@@ -26,6 +26,9 @@ object SourceCapabilityAnalyzer {
     const val CAP_ENDPOINT_HEADERS = "endpoint:headers"
     const val CAP_ENDPOINT_CHALLENGE_MARKERS = "endpoint:challengeMarkers"
     const val CAP_ENDPOINT_PAGE_START = "endpoint:pageStart"
+    const val CAP_ENDPOINT_OPTIONAL_FEATURED = "endpoint:optionalFeatured"
+    const val CAP_FIELD_CHAPTER_ORDER = "field:chapter.order"
+    const val CAP_FIELD_CHAPTER_ROOT_CONTEXT = "field:chapter.rootContext"
 
     fun analyze(source: SourceConfig): SourceCapabilities {
         val capabilities = linkedSetOf<String>()
@@ -35,6 +38,9 @@ object SourceCapabilityAnalyzer {
         if (source.defaultHeadersPolicy != "none") capabilities += CAP_FIELD_DEFAULT_HEADERS_POLICY
         if (source.identityHosts.isNotEmpty()) capabilities += CAP_FIELD_IDENTITY_HOSTS
         if (source.fields.containsKey("chapter.entries")) capabilities += CAP_FIELD_CHAPTER_ENTRIES
+        if (source.fields.containsKey("chapter.order")) capabilities += CAP_FIELD_CHAPTER_ORDER
+        if (usesChapterRootContext(source)) capabilities += CAP_FIELD_CHAPTER_ROOT_CONTEXT
+        if ("featured" !in source.endpoints) capabilities += CAP_ENDPOINT_OPTIONAL_FEATURED
 
         for (endpoint in source.endpoints.values) {
             if (endpoint.format == "dilar-ecies-v16") capabilities += CAP_FORMAT_DILAR_ECIES_V16
@@ -50,11 +56,17 @@ object SourceCapabilityAnalyzer {
         return SourceCapabilities(minEngineVersion = minVersion, requiredCapabilities = sorted)
     }
 
+    private fun usesChapterRootContext(source: SourceConfig): Boolean = source.fields.any { (key, field) ->
+        key.startsWith(CHAPTER_FIELD_PREFIX) && field.vars.values.any { it.startsWith(ROOT_VAR_PREFIX) }
+    }
+
     private fun usesChapterIdTemplate(endpoint: EndpointSpec): Boolean = endpoint.url.contains(CHAPTER_ID_TOKEN) ||
         endpoint.jsonBody.contains(CHAPTER_ID_TOKEN) ||
         endpoint.formBody.values.any { it.contains(CHAPTER_ID_TOKEN) }
 
     private const val CHAPTER_ID_TOKEN = "{chapterId}"
+    private const val CHAPTER_FIELD_PREFIX = "chapter."
+    private const val ROOT_VAR_PREFIX = "root:"
 }
 
 data class SourceCapabilities(val minEngineVersion: Int, val requiredCapabilities: List<String>)

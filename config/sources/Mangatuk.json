@@ -4,6 +4,9 @@
   "displayName": "Mangatuk",
   "baseUrl": "https://mangatuk.com",
   "imageBase": "https://content.mangatuk.com",
+  "identityHosts": [
+    "api.mangatuk.com"
+  ],
   "engine": "generic",
   "enabled": false,
   "usesCapturedHeaders": false,

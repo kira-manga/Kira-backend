@@ -191,6 +191,36 @@ class SourceOperationalModeIT : AbstractAdminSourceIT() {
         assertTrue(sourceStatus(draftApi) == "draft")
     }
 
+    @Test
+    fun `disabled mode normalizes siteState when source was disabled while under maintenance`() {
+        val api = "DisabledMaint"
+        createSource(SourceConfigFixtures.validGenericSource(api)).andExpect { status { isCreated() } }
+        publish(api, 1).andExpect { status { isOk() } }
+
+        setOperationalMode(api, "under_maintenance", issueStepUp()).andExpect {
+            status { isOk() }
+            jsonPath("$.sourceRevisionNumber") { value(2) }
+        }
+        disable(api).andExpect { status { isOk() } }
+        assertEquals("disabled", sourceStatus(api))
+
+        val normalized =
+            setOperationalMode(api, "disabled", issueStepUp()).andExpect {
+                status { isOk() }
+                jsonPath("$.noOp") { value(false) }
+                jsonPath("$.sourceRevisionNumber") { value(3) }
+            }
+        val docEntry = servedDocument(docRevisionOf(normalized)).sources.single { it.api == api }
+        assertEquals("disabled", docEntry.lifecycle)
+        assertEquals("WORKING", docEntry.siteState)
+
+        setOperationalMode(api, "disabled", issueStepUp()).andExpect {
+            status { isOk() }
+            jsonPath("$.noOp") { value(true) }
+            jsonPath("$.sourceRevisionNumber") { value(3) }
+        }
+    }
+
     private fun latestManifestEntry(api: String) = objectMapper
         .readTree(
             mockMvc.get("/api/v2/source-config/manifest")

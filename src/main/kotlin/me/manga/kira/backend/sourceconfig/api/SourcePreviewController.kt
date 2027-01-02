@@ -15,7 +15,11 @@ import me.manga.kira.backend.common.exception.ServiceUnavailableException
 import me.manga.kira.backend.common.exception.ValidationFailedException
 import me.manga.kira.backend.sourceconfig.parsing.SourceConfigParser
 import me.manga.kira.backend.sourceconfig.validation.Findings
+import me.manga.kira.backend.sourceconfig.validation.PackagedIconCatalog
+import me.manga.kira.backend.sourceconfig.validation.RuleContext
+import me.manga.kira.backend.sourceconfig.validation.ServerStrategyCatalog
 import me.manga.kira.backend.sourceconfig.validation.rules.ComplexityRules
+import me.manga.kira.backend.sourceconfig.validation.rules.FieldRules
 import me.manga.kira.source.contracts.SourceChapter
 import me.manga.kira.source.contracts.SourceDetails
 import me.manga.kira.source.contracts.SourceEngineResult
@@ -125,6 +129,13 @@ class SourcePreviewController internal constructor(
                 detail = "Preview source exceeds complexity limits.",
             )
         }
+        FieldRules.check(backendSource, PREVIEW_RULE_CONTEXT, findings)
+        if (findings.errors.isNotEmpty()) {
+            throw ValidationFailedException(
+                findings.errors.map { ApiFieldError(code = it.code, path = it.path, message = it.message) },
+                detail = "Preview source contains invalid field rules.",
+            )
+        }
     }
 
     @Suppress("SwallowedException")
@@ -175,6 +186,12 @@ class SourcePreviewController internal constructor(
         private const val PREVIEW_THREADS = 4
         private const val PREVIEW_QUEUE_CAPACITY = 16
         private val SUPPORTED_OPERATIONS = setOf("home", "featured", "search", "details", "chapters", "pages")
+        private val PREVIEW_RULE_CONTEXT =
+            RuleContext(
+                strategies = ServerStrategyCatalog(),
+                iconCatalog = PackagedIconCatalog(),
+                publicHeaderPlaceholderValues = emptySet(),
+            )
 
         private fun defaultExecutor(): ExecutorService {
             val counter = AtomicInteger(1)

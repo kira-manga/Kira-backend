@@ -6,9 +6,12 @@ import me.manga.kira.backend.sourceconfig.application.SourceNotFoundException
 import me.manga.kira.backend.sourceconfig.application.SourceQueryService
 import me.manga.kira.backend.sourceconfig.application.SourceRemovedException
 import me.manga.kira.backend.sourceconfig.application.SourceStanzaResult
+import org.springframework.http.HttpHeaders
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
+import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
@@ -31,28 +34,60 @@ class SourcesController(private val sourceQueryService: SourceQueryService) {
      * disabled, removed}) and `engine` ({generic, legacy}) filters; an unknown value → 400 (PLAN §4.5).
      */
     @GetMapping
-    fun list(@RequestParam(required = false) lifecycle: String?, @RequestParam(required = false) engine: String?): List<SourceSummaryResponse> {
+    fun list(
+        @RequestParam(required = false) lifecycle: String?,
+        @RequestParam(required = false) engine: String?,
+        @RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?,
+    ): ResponseEntity<List<SourceSummaryResponse>> {
         val lifecycles = parseFilter(lifecycle, APP_LIFECYCLES, "lifecycle", "INVALID_LIFECYCLE_FILTER")
         val engines = parseFilter(engine, ENGINES, "engine", "INVALID_ENGINE_FILTER")
-        return sourceQueryService.listSummaries(lifecycles, engines).map { SourceSummaryResponse.of(it) }
+        val result = sourceQueryService.listSummariesWithEtag(lifecycles, engines)
+        if (IfNoneMatchMatcher.matches(ifNoneMatch, result.etagToken)) {
+            return ResponseEntity
+                .status(HttpStatus.NOT_MODIFIED)
+                .header(HttpHeaders.ETAG, "\"${result.etagToken}\"")
+                .header(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)
+                .header(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
+                .build()
+        }
+        return ResponseEntity
+            .ok()
+            .header(HttpHeaders.ETAG, "\"${result.etagToken}\"")
+            .header(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)
+            .header(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
+            .contentType(DocumentResponseWriter.JSON_UTF8)
+            .body(result.summaries.map { SourceSummaryResponse.of(it) })
     }
 
     /**
      * `GET /sources/{api}` — the single stanza as raw canonical bytes (exact app shape, not a
-     * re-serialized DTO). 200 present / 410 removed / 404 unknown-or-draft-only (PLAN §4.1).
+     * re-serialized DTO). 200 present / 304 not modified / 410 removed / 404 unknown-or-draft-only (PLAN §4.1).
      */
     @GetMapping("/{api}")
-    fun byApi(@PathVariable api: String): ResponseEntity<ByteArray> = when (val result = sourceQueryService.sourceStanza(api)) {
-        is SourceStanzaResult.Found ->
-            ResponseEntity
-                .ok()
-                .contentType(DocumentResponseWriter.JSON_UTF8)
-                .body(result.json.toByteArray(StandardCharsets.UTF_8))
+    fun byApi(@PathVariable api: String, @RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?): ResponseEntity<ByteArray> =
+        when (val result = sourceQueryService.sourceStanza(api)) {
+            is SourceStanzaResult.Found ->
+                if (IfNoneMatchMatcher.matches(ifNoneMatch, result.checksum)) {
+                    ResponseEntity
+                        .status(HttpStatus.NOT_MODIFIED)
+                        .header(HttpHeaders.ETAG, "\"${result.checksum}\"")
+                        .header(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)
+                        .header(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
+                        .build()
+                } else {
+                    ResponseEntity
+                        .ok()
+                        .header(HttpHeaders.ETAG, "\"${result.checksum}\"")
+                        .header(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)
+                        .header(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
+                        .contentType(DocumentResponseWriter.JSON_UTF8)
+                        .body(result.json.toByteArray(StandardCharsets.UTF_8))
+                }
 
-        SourceStanzaResult.Gone -> throw SourceRemovedException(api)
+            SourceStanzaResult.Gone -> throw SourceRemovedException(api)
 
-        SourceStanzaResult.NotFound -> throw SourceNotFoundException(api)
-    }
+            SourceStanzaResult.NotFound -> throw SourceNotFoundException(api)
+        }
 
     /**
      * Parse a comma-separated multi-value filter (PLAN §4.5) into a set, rejecting any token outside

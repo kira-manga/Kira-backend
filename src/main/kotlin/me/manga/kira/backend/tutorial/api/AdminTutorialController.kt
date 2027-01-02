@@ -6,6 +6,7 @@ import me.manga.kira.backend.tutorial.application.TutorialMediaService
 import me.manga.kira.backend.tutorial.application.TutorialService
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
+import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
@@ -90,17 +91,25 @@ class AdminTutorialController(private val tutorials: TutorialService, private va
     fun uploadMedia(@RequestPart("file") file: MultipartFile) = TutorialMediaResponse.of(media.upload(file))
 
     @GetMapping("/tutorial-media")
-    fun media(@RequestParam(defaultValue = "100") limit: Int, @RequestParam(defaultValue = "0") offset: Int): List<TutorialMediaResponse> {
+    fun media(@RequestParam(defaultValue = "100") limit: Int, @RequestParam(defaultValue = "0") offset: Int): ResponseEntity<List<TutorialMediaResponse>> {
         if (limit !in 1..TutorialMediaService.MAX_PAGE_LIMIT || offset < 0) {
             throw BadRequestException(
                 "limit must be between 1 and ${TutorialMediaService.MAX_PAGE_LIMIT} and offset must be non-negative.",
                 code = "INVALID_PAGE",
             )
         }
-        return media.list(limit, offset).map(TutorialMediaResponse::of)
+        val page = media.listPage(limit, offset)
+        return ResponseEntity
+            .ok()
+            .header(TOTAL_COUNT_HEADER, page.total.toString())
+            .body(page.items.map(TutorialMediaResponse::of))
     }
 
     @DeleteMapping("/tutorial-media/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     fun deleteMedia(@PathVariable id: UUID) = media.delete(id)
+
+    companion object {
+        const val TOTAL_COUNT_HEADER = "X-Total-Count"
+    }
 }

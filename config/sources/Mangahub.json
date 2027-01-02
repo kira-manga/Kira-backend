@@ -2,11 +2,18 @@
   "api": "Mangahub",
   "language": "(RU)",
   "displayName": "Mangahub",
-  "baseUrl": "https://mangahub.ru/",
-  "imageBase": "https://p1.statichub.org/",
+  "baseUrl": "https://mangahub.ru",
+  "imageBase": "https://p1.statichub.org",
   "enabled": false,
   "engine": "generic",
+  "defaultHeadersPolicy": "browser",
   "headers": {},
+  "imageHeaders": {
+    "Referer": "{baseUrl}/"
+  },
+  "trustedDomainSuffixes": [
+    "statichub.org"
+  ],
   "usesCapturedHeaders": false,
   "pagination": {
     "type": "page-number",

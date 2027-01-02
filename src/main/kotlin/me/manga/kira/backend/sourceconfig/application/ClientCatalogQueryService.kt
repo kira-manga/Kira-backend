@@ -134,7 +134,18 @@ class ClientCatalogQueryService(
                     ResolvedTierManifest.Cached(cached)
                 } else {
                     val loaded = repo.findByTierAndRevision(engineTier, pointer) ?: repo.findLatestForTier(engineTier)
-                    if (loaded == null) ResolvedTierManifest.Missing else ResolvedTierManifest.Loaded(loaded)
+                    when {
+                        loaded == null -> ResolvedTierManifest.Missing
+
+                        else -> {
+                            val alreadyVerified = cachedVerifiedTierByKey(loaded)
+                            if (alreadyVerified != null) {
+                                ResolvedTierManifest.Cached(alreadyVerified)
+                            } else {
+                                ResolvedTierManifest.Loaded(loaded)
+                            }
+                        }
+                    }
                 }
             }
             when (resolved) {
@@ -241,6 +252,11 @@ class ClientCatalogQueryService(
 
     private fun cachedVerifiedTierManifest(engineTier: Int, revision: Long): PublishedSourceCatalog? = synchronized(cacheLock) {
         val key = verifiedTierKeyByTierAndRevision[engineTier to revision] ?: return null
+        verifiedTierManifests[key]
+    }
+
+    private fun cachedVerifiedTierByKey(tierCatalog: PublishedTierCatalog): PublishedSourceCatalog? = synchronized(cacheLock) {
+        val key = VerifiedTierKey(tierCatalog.engineTier, tierCatalog.catalogRevision, tierCatalog.manifestChecksum)
         verifiedTierManifests[key]
     }
 

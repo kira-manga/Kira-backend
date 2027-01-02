@@ -535,10 +535,16 @@ class TutorialLifecycleIT : AbstractIntegrationTest() {
 
         val page1 = mockMvc.get("/api/v1/admin/tutorial-media?limit=2&offset=0") {
             header("Authorization", "Bearer $token")
-        }.andExpect { status { isOk() } }.andReturn().response.contentAsString
+        }.andExpect {
+            status { isOk() }
+            header { string("X-Total-Count", "3") }
+        }.andReturn().response.contentAsString
         val page2 = mockMvc.get("/api/v1/admin/tutorial-media?limit=2&offset=2") {
             header("Authorization", "Bearer $token")
-        }.andExpect { status { isOk() } }.andReturn().response.contentAsString
+        }.andExpect {
+            status { isOk() }
+            header { string("X-Total-Count", "3") }
+        }.andReturn().response.contentAsString
 
         val firstIds = objectMapper.readTree(page1).map { UUID.fromString(it.get("id").asText()) }
         val secondIds = objectMapper.readTree(page2).map { UUID.fromString(it.get("id").asText()) }

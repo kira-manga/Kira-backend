@@ -1,8 +1,10 @@
 package me.manga.kira.backend.config
 
+import me.manga.kira.backend.database.DatabaseMigrationMain
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertDoesNotThrow
 import org.junit.jupiter.api.assertThrows
@@ -94,6 +96,32 @@ class ProductionSecurityPolicyTest {
                 completion = KiraCompletionProperties(),
             )
         }
+    }
+
+    @Test
+    fun `production and migration reject duplicate or conflicting sslmode parameters`() {
+        val badUrls =
+            listOf(
+                "jdbc:postgresql://db.internal/kira?sslmode=verify-full&sslmode=disable",
+                "jdbc:postgresql://db.internal/kira?sslmode=verify-full&SSLMODE=require",
+                "jdbc:postgresql://db.internal/kira?sslmode=verify-full&sslmode=verify-full",
+                "jdbc:postgresql://db.internal/kira",
+            )
+        for (url in badUrls) {
+            assertFalse(DatabaseMigrationMain.hasStrictVerifyFullSslMode(url), "migration must reject $url")
+            assertThrows<IllegalArgumentException> {
+                ProductionSecurityPolicy.validate(
+                    activeProfiles = setOf("prod"),
+                    auth = KiraAuthProperties(registrationEnabled = false),
+                    security = secureProperties(),
+                    datasourceUrl = url,
+                    redisUrl = null,
+                    completion = KiraCompletionProperties(),
+                )
+            }
+        }
+        assertTrue(DatabaseMigrationMain.hasStrictVerifyFullSslMode("jdbc:postgresql://db.internal/kira?sslmode=verify-full"))
+        assertTrue(DatabaseMigrationMain.hasStrictVerifyFullSslMode("jdbc:postgresql://db.internal/kira?applicationName=kira&sslmode=VERIFY-FULL"))
     }
 
     @Test

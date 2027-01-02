@@ -2,7 +2,7 @@ groups:
   - name: kira-backend
     rules:
       - alert: KiraBackendUnavailable
-        expr: up{job="kira-backend"} == 0
+        expr: up{job="kira-backend"} == 0 or absent(up{job="kira-backend"})
         for: 2m
         labels: {severity: critical}
         annotations: {summary: "Kira backend is unavailable"}

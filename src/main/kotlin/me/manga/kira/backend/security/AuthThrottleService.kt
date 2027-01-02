@@ -32,7 +32,7 @@ class AuthThrottleService(private val properties: KiraSecurityProperties, privat
             val targets = keys.map { (buckets[it] as LoginBucket?) ?: LoginBucket(now, throttle.loginInitialBlock) }
             targets.forEach { it.expire(now) }
             val retry = targets.zip(thresholds()).maxOf { (bucket, threshold) -> bucket.retryMillis(now, threshold) }
-            if (retry > 0) throttled(retry)
+            if (retry > 0) throttled(retry, "login")
             if (targets.any { token in it.attempts }) invalidLoginAttempt()
             val deadline = now.plus(throttle.loginAttemptTtl)
             makeRoom(keys.toSet(), now)
@@ -84,7 +84,9 @@ class AuthThrottleService(private val properties: KiraSecurityProperties, privat
             val key = "registration|$clientIp"
             val bucket = (buckets[key] as RegistrationBucket?) ?: RegistrationBucket(now)
             bucket.expire(now)
-            if (bucket.isProtected(now)) throttled(Duration.between(now, bucket.windowStart.plus(throttle.registrationWindow)).toMillis())
+            if (bucket.isProtected(now)) {
+                throttled(Duration.between(now, bucket.windowStart.plus(throttle.registrationWindow)).toMillis(), "registration")
+            }
             makeRoom(setOf(key), now)
             if (bucket.dead(now)) bucket.windowStart = now
             bucket.count += 1
@@ -108,7 +110,7 @@ class AuthThrottleService(private val properties: KiraSecurityProperties, privat
             bucket.expire(now) // Safe expired-state pruning, not admission or a retention refresh.
             key !in targets && !bucket.isProtected(now)
         }.sortedWith(compareBy({ !it.value.dead(now) }, { it.value.lastUpdate }, { it.key }))
-        if (candidates.size < needed) throttled(CAPACITY_RETRY_MILLIS)
+        if (candidates.size < needed) throttled(CAPACITY_RETRY_MILLIS, "capacity")
         candidates.take(needed).forEach { buckets.remove(it.key) }
     }
 
@@ -118,10 +120,13 @@ class AuthThrottleService(private val properties: KiraSecurityProperties, privat
 
     private fun loginIpKey(clientIp: String): String = "client-ip|$clientIp"
 
-    private fun throttled(retryMillis: Long): Nothing = throw TooManyRequestsException(
-        "Too many attempts. Try again later.",
-        retryAfterSeconds = (retryMillis / 1_000 + if (retryMillis % 1_000 > 0) 1 else 0).coerceAtLeast(1),
-    )
+    private fun throttled(retryMillis: Long, dimension: String): Nothing {
+        metrics?.authenticationThrottle(dimension, "blocked")
+        throw TooManyRequestsException(
+            "Too many attempts. Try again later.",
+            retryAfterSeconds = (retryMillis / 1_000 + if (retryMillis % 1_000 > 0) 1 else 0).coerceAtLeast(1),
+        )
+    }
 
     private interface Bucket {
         val lastUpdate: Instant

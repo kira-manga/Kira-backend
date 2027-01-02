@@ -57,6 +57,9 @@ interface RevisionRepository {
 
     /** Persist an immutable Ed25519 signature for a revision (backfill or key-rotation refresh). */
     fun updateSourceSignature(revisionId: UUID, signingKeyId: String, signatureBase64: String)
+
+    /** Refresh derived engine capability metadata for a revision from its stored canonical JSON. */
+    fun updateCapabilities(revisionId: UUID, minEngineVersion: Int, requiredCapabilities: List<String>)
 }
 
 /** The fields needed to insert a `source_config_revisions` row (PLAN §5). */

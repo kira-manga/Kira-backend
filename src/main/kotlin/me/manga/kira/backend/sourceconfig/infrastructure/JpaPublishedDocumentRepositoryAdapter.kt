@@ -194,6 +194,13 @@ class JpaPublishedDocumentRepositoryAdapter(
 
     override fun findByRevision(revision: Long): PublishedDocument? = documents.findByDocumentRevision(revision)?.toDomain()
 
+    override fun findChecksumByRevision(revision: Long): String? = jdbcTemplate
+        .queryForList(
+            "SELECT checksum FROM published_documents WHERE document_revision = ?",
+            String::class.java,
+            revision,
+        ).firstOrNull()
+
     override fun findSummaryWindow(beforeRevision: Long?, limit: Int): List<PublishedDocumentSummary> {
         require(limit in 1..HistoryWindow.MAX_SIZE + 1)
         val sql =

@@ -20,6 +20,7 @@ class SourceStudioCapabilitiesController {
     fun get(): SourceStudioCapabilitiesResponse = SourceStudioCapabilitiesResponse(
         sourceSchemaVersion = DocumentAssemblyService.SCHEMA_VERSION,
         catalogSchemaVersion = DocumentAssemblyService.CATALOG_SCHEMA_VERSION,
+        catalogV3SchemaVersion = DocumentAssemblyService.CATALOG_V3_SCHEMA_VERSION,
         canonicalization = CanonicalJson.CANON_VERSION,
         authorableEngines = listOf("generic"),
         serverLifecycleStates = SourceLifecycleStatus.entries.map { it.wire },
@@ -29,15 +30,18 @@ class SourceStudioCapabilitiesController {
         paginationStrategies = ServerStrategyCatalog.PAGINATION_TYPES.sorted(),
         endpointMethods = listOf("get", "post-form", "post-json"),
         endpointFormats = listOf("html", "json", "script-json", "dilar-ecies-v16"),
+        defaultHeadersPolicies = listOf("none", "browser"),
         editorDraftMaxBytes = SourceEditorDraftService.MAX_DRAFT_BYTES,
         optimisticLocking = "strong-etag-if-match",
         publicEnginePolicy = "generic-only",
     )
 }
 
+@Suppress("LongParameterList")
 data class SourceStudioCapabilitiesResponse(
     val sourceSchemaVersion: Int,
     val catalogSchemaVersion: Int,
+    val catalogV3SchemaVersion: Int,
     val canonicalization: String,
     val authorableEngines: List<String>,
     val serverLifecycleStates: List<String>,
@@ -47,6 +51,7 @@ data class SourceStudioCapabilitiesResponse(
     val paginationStrategies: List<String>,
     val endpointMethods: List<String>,
     val endpointFormats: List<String>,
+    val defaultHeadersPolicies: List<String>,
     val editorDraftMaxBytes: Int,
     val optimisticLocking: String,
     val publicEnginePolicy: String,

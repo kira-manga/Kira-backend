@@ -1,3 +1,5 @@
+@file:Suppress("TooManyFunctions")
+
 package me.manga.kira.backend.sourceconfig.application
 
 import me.manga.kira.backend.audit.application.AuditService
@@ -289,6 +291,16 @@ class SourceAdminService(
         prepared.mutations.forEach { mutation ->
             when (mutation) {
                 is PreparedPublish -> {
+                    validationResults.save(
+                        NewValidationResult(
+                            revisionId = mutation.revision.id,
+                            valid = mutation.validation.isValid,
+                            errors = mutation.validation.errors,
+                            warnings = mutation.validation.warnings,
+                            rulesVersion = SourceConfigValidationConfig.RULES_VERSION,
+                        ),
+                    )
+                    refreshRevisionCapabilities(mutation.revision, mutation.model)
                     mutation.head.currentPublishedRevisionId?.let { revisions.markSuperseded(it) }
                     revisions.markPublished(mutation.revision.id, now)
                     sources.applyPublishedRevision(
@@ -312,6 +324,7 @@ class SourceAdminService(
             if (head.position != position) sources.updatePosition(head.id, position, now)
         }
         val snapshot = assembly.materialize(actorId)
+        auditChangesetMutations(prepared.mutations, snapshot, changesetId, actorId)
         audit.recordAt(
             AuditAction.SOURCE_CHANGESET_APPLIED,
             AuditService.ENTITY_SOURCE_CHANGESET,
@@ -445,6 +458,7 @@ class SourceAdminService(
         // Compute the resulting status FIRST (throws for retired/removed → mapped to 409) before any write.
         val newStatus = LifecycleStateMachine.statusAfterPublish(head.status)
         val now = clock.instant()
+        refreshRevisionCapabilities(draft, model)
         // Supersede-then-publish ordering keeps uq_one_published_per_source valid at every statement (§9).
         head.currentPublishedRevisionId?.let { revisions.markSuperseded(it) }
         revisions.markPublished(draft.id, now)
@@ -651,13 +665,67 @@ class SourceAdminService(
         if (model.engine != GENERIC_ENGINE) throw NonGenericPublicationForbiddenException()
         val validation = validateStanza(model)
         if (!validation.isValid) throw ValidationFailedException(validation.errors.map { it.toFieldError() })
-        return PreparedPublish(head, revision, model, resultingStatus)
+        return PreparedPublish(head, revision, model, resultingStatus, validation)
     }
 
     private fun prepareLifecycle(head: SourceConfigHead, action: LifecycleAction): PreparedLifecycle = PreparedLifecycle(
         head,
+        action,
         mappingLifecycleErrors { LifecycleStateMachine.transition(head.status, action, head.engine) },
     )
+
+    private fun refreshRevisionCapabilities(revision: SourceRevision, model: SourceConfig) {
+        val fresh = SourceCapabilityAnalyzer.analyze(model.copy(lifecycle = "active"))
+        if (fresh.minEngineVersion != revision.minEngineVersion || fresh.requiredCapabilities != revision.requiredCapabilities) {
+            revisions.updateCapabilities(revision.id, fresh.minEngineVersion, fresh.requiredCapabilities)
+        }
+    }
+
+    private fun auditChangesetMutations(mutations: List<PreparedMutation>, snapshot: PublishedDocument, changesetId: UUID, actorId: UUID) {
+        val changesetIdText = changesetId.toString()
+        mutations.forEach { mutation ->
+            when (mutation) {
+                is PreparedPublish ->
+                    audit.recordAt(
+                        AuditAction.REVISION_PUBLISHED,
+                        AuditService.ENTITY_REVISION,
+                        mutation.revision.id.toString(),
+                        snapshot.createdAt,
+                        mapOf(
+                            "api" to mutation.head.api,
+                            "revisionNumber" to mutation.revision.revisionNumber,
+                            "checksum" to mutation.revision.checksum,
+                            "documentRevision" to snapshot.documentRevision,
+                            "changesetId" to changesetIdText,
+                        ),
+                        actorId,
+                    )
+
+                is PreparedLifecycle -> {
+                    val auditAction =
+                        when (mutation.action) {
+                            LifecycleAction.DISABLE -> AuditAction.SOURCE_DISABLED
+                            LifecycleAction.ENABLE -> AuditAction.SOURCE_ENABLED
+                            LifecycleAction.RETIRE -> AuditAction.SOURCE_RETIRED
+                            LifecycleAction.REMOVE -> AuditAction.SOURCE_REMOVED
+                        }
+                    audit.recordAt(
+                        auditAction,
+                        AuditService.ENTITY_SOURCE,
+                        mutation.head.api,
+                        snapshot.createdAt,
+                        mapOf(
+                            "from" to mutation.head.status.wire,
+                            "to" to mutation.resultingStatus.wire,
+                            "documentRevision" to snapshot.documentRevision,
+                            "changesetId" to changesetIdText,
+                        ),
+                        actorId,
+                    )
+                }
+            }
+        }
+    }
 
     private fun auditRevisionCreated(api: String, revision: SourceRevision, validation: ValidationResult, actorId: UUID) = audit.record(
         AuditAction.REVISION_CREATED,
@@ -758,6 +826,8 @@ private data class PreparedPublish(
     val revision: SourceRevision,
     val model: SourceConfig,
     val resultingStatus: SourceLifecycleStatus,
+    val validation: ValidationResult,
 ) : PreparedMutation
 
-private data class PreparedLifecycle(override val head: SourceConfigHead, val resultingStatus: SourceLifecycleStatus) : PreparedMutation
+private data class PreparedLifecycle(override val head: SourceConfigHead, val action: LifecycleAction, val resultingStatus: SourceLifecycleStatus) :
+    PreparedMutation

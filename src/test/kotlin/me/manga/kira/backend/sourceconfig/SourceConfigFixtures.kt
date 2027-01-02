@@ -10,7 +10,7 @@ import me.manga.kira.backend.sourceconfig.domain.model.SourceConfigDocument
 /**
  * Test builders for valid stanzas/documents (PLAN §11). Rejection tests start from a fully-valid
  * base and tweak ONE field via `.copy(...)`, so a single-rule assertion is precise. A valid
- * generic source deliberately declares the four rule-31-required verbs (home/search/details/pages).
+ * Tier-1 baseline generic source declares home/featured/search/details/pages (omitting chapters).
  */
 object SourceConfigFixtures {
 
@@ -23,6 +23,7 @@ object SourceConfigFixtures {
         endpoints =
         mapOf(
             "home" to EndpointSpec(url = "{baseUrl}/home?page={page}", format = "json"),
+            "featured" to EndpointSpec(url = "{baseUrl}/featured?page={page}", format = "json"),
             "search" to EndpointSpec(url = "{baseUrl}/search?q={queryEncoded}&page={page}", format = "json"),
             "details" to EndpointSpec(url = "{itemUrl}", format = "json"),
             "pages" to EndpointSpec(url = "{chapterUrl}", format = "json"),

@@ -143,18 +143,13 @@ class InstallationAuthService(
     fun deleteAll(installationId: UUID, rawSecret: String, credentialVersion: Long, dataScopeId: UUID, clientIp: String) {
         validateSecret(rawSecret)
         val snapshot = throttle.beginLoginAttempt("inst-del:$installationId", clientIp).use { attempt ->
-            val candidate = verifyDeleteSnapshot(
-                existing = installations.findById(installationId),
+            verifyDeleteCandidate(
+                candidate = installations.findById(installationId),
+                rawSecret = rawSecret,
+                credentialVersion = credentialVersion,
                 dataScopeId = dataScopeId,
-                onFailure = { attempt.complete(false) },
-                onGone = { attempt.complete(true) },
+                attempt = attempt,
             )
-            if (candidate.credentialVersion != credentialVersion || !passwords.matches(rawSecret, candidate.secretHash)) {
-                attempt.complete(false)
-                throw ComplaintDomainException(HttpStatus.UNAUTHORIZED, "INSTALLATION_CREDENTIAL_REJECTED")
-            }
-            attempt.complete(true)
-            candidate
         }
         val now = ComplaintTextRules.truncateMicros(clock.instant())
         transactions.executeWithoutResult {
@@ -171,49 +166,72 @@ class InstallationAuthService(
         }
     }
 
+    private fun verifyDeleteCandidate(
+        candidate: ComplaintInstallation?,
+        rawSecret: String,
+        credentialVersion: Long,
+        dataScopeId: UUID,
+        attempt: me.manga.kira.backend.security.AuthLoginAttempt,
+    ): ComplaintInstallation {
+        if (candidate == null) {
+            attempt.complete(false)
+            throw ComplaintDomainException(HttpStatus.NOT_FOUND, "INSTALLATION_NOT_FOUND")
+        }
+        if (candidate.dataScopeId != dataScopeId) {
+            attempt.complete(false)
+            throw ComplaintDomainException(HttpStatus.CONFLICT, "INSTALLATION_SCOPE_MISMATCH")
+        }
+        if (candidate.credentialVersion != credentialVersion || !passwords.matches(rawSecret, candidate.secretHash)) {
+            attempt.complete(false)
+            throw ComplaintDomainException(HttpStatus.UNAUTHORIZED, "INSTALLATION_CREDENTIAL_REJECTED")
+        }
+        if (candidate.status == InstallationStatus.DELETED) {
+            attempt.complete(true)
+            throw ComplaintDomainException(HttpStatus.GONE, "INSTALLATION_DELETED")
+        }
+        if (candidate.status == InstallationStatus.RETIRED) {
+            attempt.complete(true)
+            throw ComplaintDomainException(HttpStatus.GONE, "INSTALLATION_RETIRED")
+        }
+        attempt.complete(true)
+        return candidate
+    }
+
     @Suppress("SwallowedException")
     fun authenticateBearer(authorizationHeader: String?): AuthenticatedInstallation {
         if (authorizationHeader == null || !authorizationHeader.startsWith("Bearer ")) {
             unauthorized()
         }
-        val token = authorizationHeader.removePrefix("Bearer ").trim()
-        if (token.isEmpty()) unauthorized()
+        val token = authorizationHeader.removePrefix("Bearer ")
+        if (token.isEmpty() || token.any { it.isWhitespace() }) unauthorized()
         val jwt = try {
             decoder.decode(token)
         } catch (_: JwtException) {
             unauthorized()
         }
         val installationId = jwt.subject?.takeIf(ComplaintTextRules::isCanonicalUuid)?.let(UUID::fromString) ?: unauthorized()
-        val scopeId = jwt.getClaimAsString(CLAIM_DATA_SCOPE_ID)?.takeIf(ComplaintTextRules::isValidScopeId)?.let(UUID::fromString)
-            ?: unauthorized()
-        val version = jwt.getClaimAsString(CLAIM_CREDENTIAL_VERSION)?.toLongOrNull() ?: unauthorized()
+        val rawScopeId = jwt.claims[CLAIM_DATA_SCOPE_ID] as? String ?: unauthorized()
+        val scopeId = rawScopeId.takeIf(ComplaintTextRules::isValidScopeId)?.let(UUID::fromString) ?: unauthorized()
+        val rawVersion = jwt.claims[CLAIM_CREDENTIAL_VERSION] as? String ?: unauthorized()
         val record = transactions.execute { installations.findById(installationId) } ?: unauthorized()
-        if (record.status != InstallationStatus.ACTIVE || record.dataScopeId != scopeId || record.credentialVersion != version) {
+        val versionValid = record.credentialVersion >= 0 && rawVersion == record.credentialVersion.toString()
+        if (record.status != InstallationStatus.ACTIVE || record.dataScopeId != scopeId || !versionValid) {
             unauthorized()
         }
         return AuthenticatedInstallation(record.installationId, record.dataScopeId, record.credentialVersion, record.platform)
     }
 
-    private fun verifyDeleteSnapshot(
-        existing: ComplaintInstallation?,
-        dataScopeId: UUID,
-        onFailure: () -> Unit = {},
-        onGone: () -> Unit = {},
-    ): ComplaintInstallation {
+    private fun verifyDeleteSnapshot(existing: ComplaintInstallation?, dataScopeId: UUID): ComplaintInstallation {
         if (existing == null) {
-            onFailure()
             throw ComplaintDomainException(HttpStatus.NOT_FOUND, "INSTALLATION_NOT_FOUND")
         }
         if (existing.dataScopeId != dataScopeId) {
-            onFailure()
             throw ComplaintDomainException(HttpStatus.CONFLICT, "INSTALLATION_SCOPE_MISMATCH")
         }
         if (existing.status == InstallationStatus.DELETED) {
-            onGone()
             throw ComplaintDomainException(HttpStatus.GONE, "INSTALLATION_DELETED")
         }
         if (existing.status == InstallationStatus.RETIRED) {
-            onGone()
             throw ComplaintDomainException(HttpStatus.GONE, "INSTALLATION_RETIRED")
         }
         return existing
