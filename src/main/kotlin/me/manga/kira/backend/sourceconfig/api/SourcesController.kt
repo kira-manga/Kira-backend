@@ -64,29 +64,30 @@ class SourcesController(private val sourceQueryService: SourceQueryService) {
      * re-serialized DTO). 200 present / 304 not modified / 410 removed / 404 unknown-or-draft-only (PLAN §4.1).
      */
     @GetMapping("/{api}")
-    fun byApi(@PathVariable api: String, @RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?): ResponseEntity<ByteArray> =
-        when (val result = sourceQueryService.sourceStanza(api)) {
-        is SourceStanzaResult.Found ->
-            if (IfNoneMatchMatcher.matches(ifNoneMatch, result.checksum)) {
-                ResponseEntity
-                    .status(HttpStatus.NOT_MODIFIED)
-                    .header(HttpHeaders.ETAG, "\"${result.checksum}\"")
-                    .header(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)
-                    .header(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
-                    .build()
-            } else {
-                ResponseEntity
-                    .ok()
-                    .header(HttpHeaders.ETAG, "\"${result.checksum}\"")
-                    .header(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)
-                    .header(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
-                    .contentType(DocumentResponseWriter.JSON_UTF8)
-                    .body(result.json.toByteArray(StandardCharsets.UTF_8))
-            }
+    fun byApi(@PathVariable api: String, @RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?): ResponseEntity<ByteArray> {
+        return when (val result = sourceQueryService.sourceStanza(api)) {
+            is SourceStanzaResult.Found ->
+                if (IfNoneMatchMatcher.matches(ifNoneMatch, result.checksum)) {
+                    ResponseEntity
+                        .status(HttpStatus.NOT_MODIFIED)
+                        .header(HttpHeaders.ETAG, "\"${result.checksum}\"")
+                        .header(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)
+                        .header(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
+                        .build()
+                } else {
+                    ResponseEntity
+                        .ok()
+                        .header(HttpHeaders.ETAG, "\"${result.checksum}\"")
+                        .header(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)
+                        .header(DocumentResponseWriter.NOSNIFF_HEADER, DocumentResponseWriter.NOSNIFF_VALUE)
+                        .contentType(DocumentResponseWriter.JSON_UTF8)
+                        .body(result.json.toByteArray(StandardCharsets.UTF_8))
+                }
 
-        SourceStanzaResult.Gone -> throw SourceRemovedException(api)
+            SourceStanzaResult.Gone -> throw SourceRemovedException(api)
 
-        SourceStanzaResult.NotFound -> throw SourceNotFoundException(api)
+            SourceStanzaResult.NotFound -> throw SourceNotFoundException(api)
+        }
     }
 
     /**

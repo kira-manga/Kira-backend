@@ -44,7 +44,7 @@ class InstallationAuthServiceHardeningTest {
     private val securityProperties = KiraSecurityProperties(jwtSecret = JwtTestSupport.TEST_JWT_SECRET_BASE64)
     private val keyProvider = JwtKeyProvider(securityProperties)
     private val complaintProperties = KiraComplaintProperties()
-    private val clock = Clock.fixed(Instant.parse("2026-09-20T12:00:00Z"), ZoneOffset.UTC)
+    private val clock = Clock.fixed(Instant.now(), ZoneOffset.UTC)
     private val scopeId = UUID.fromString(KiraComplaintProperties.LIVE_SCOPE_ID)
 
     @Test

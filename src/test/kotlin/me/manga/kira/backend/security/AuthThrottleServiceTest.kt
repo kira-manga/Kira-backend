@@ -197,15 +197,15 @@ class AuthThrottleServiceTest {
 
         assertEquals(
             2.0,
-            registry.counter("kira_auth_throttle_events_total", "dimension", "login", "outcome", "blocked").count(),
+            registry.counter("kira.auth.throttle.events", "dimension", "login", "outcome", "blocked").count(),
         )
         assertEquals(
             2.0,
-            registry.counter("kira_auth_throttle_events_total", "dimension", "registration", "outcome", "blocked").count(),
+            registry.counter("kira.auth.throttle.events", "dimension", "registration", "outcome", "blocked").count(),
         )
         assertEquals(
             1.0,
-            registry.counter("kira_auth_throttle_events_total", "dimension", "capacity", "outcome", "blocked").count(),
+            registry.counter("kira.auth.throttle.events", "dimension", "capacity", "outcome", "blocked").count(),
         )
     }
 
