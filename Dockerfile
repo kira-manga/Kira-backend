@@ -53,11 +53,14 @@ RUN javac -d /workspace/probe /workspace/probe/HttpProbe.java \
     && rm -f /workspace/probe/HttpProbe.java
 
 FROM eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70 AS rootfs-builder
-RUN apk add --no-cache dash gcc musl-dev \
-    && mkdir -p /rootfs/bin /rootfs/usr/bin /rootfs/usr/local/bin /rootfs/etc/ssl/certs \
-                /rootfs/opt/java /rootfs/app/probe /rootfs/var/lib/kira/tutorial-media \
-                /rootfs/tmp /rootfs/usr/share /tmp/miniutils \
-    && cat <<'EOF' > /tmp/miniutils/sleep.c
+RUN <<'SCRIPT'
+set -eu
+apk add --no-cache dash gcc musl-dev
+mkdir -p /rootfs/bin /rootfs/usr/bin /rootfs/usr/local/bin /rootfs/etc/ssl/certs \
+         /rootfs/opt/java /rootfs/app/probe /rootfs/var/lib/kira/tutorial-media \
+         /rootfs/tmp /rootfs/usr/share /tmp/miniutils
+
+cat <<'EOF' > /tmp/miniutils/sleep.c
 #include <errno.h>
 #include <stdlib.h>
 #include <time.h>
@@ -72,7 +75,8 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-    && cat <<'EOF' > /tmp/miniutils/chmod.c
+
+cat <<'EOF' > /tmp/miniutils/chmod.c
 #include <stdlib.h>
 #include <sys/stat.h>
 int main(int argc, char **argv) {
@@ -86,7 +90,8 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-    && cat <<'EOF' > /tmp/miniutils/chown.c
+
+cat <<'EOF' > /tmp/miniutils/chown.c
 #include <grp.h>
 #include <pwd.h>
 #include <stdlib.h>
@@ -133,37 +138,65 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-    && gcc -O2 -s -o /rootfs/usr/bin/sleep /tmp/miniutils/sleep.c \
-    && gcc -O2 -s -o /rootfs/usr/bin/chmod /tmp/miniutils/chmod.c \
-    && gcc -O2 -s -o /rootfs/usr/bin/chown /tmp/miniutils/chown.c \
-    && rm -rf /tmp/miniutils \
-    && cp -a /opt/java/openjdk /rootfs/opt/java/openjdk \
-    && cp -a /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
-    && cp -a /usr/share/zoneinfo /rootfs/usr/share/zoneinfo \
-    && cp -L "$(which dash)" /rootfs/bin/sh \
-    && copy_deps() { \
-         ldd "$1" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | sort -u | while read -r lib; do \
-           [ -e "$lib" ] || continue; \
-           dest="/rootfs$lib"; \
-           if [ ! -e "$dest" ]; then \
-             mkdir -p "$(dirname "$dest")"; \
-             cp -L "$lib" "$dest"; \
-           fi; \
-         done; \
-       } \
-    && copy_deps /rootfs/bin/sh \
-    && for bin in chown chmod sleep; do copy_deps "/rootfs/usr/bin/$bin"; done \
-    && copy_deps /rootfs/opt/java/openjdk/bin/java \
-    && find /rootfs/opt/java/openjdk/lib -maxdepth 2 -name '*.so' | while read -r so; do copy_deps "$so"; done \
-    && forbidden="$(find /rootfs -name '*busybox*' -o -name '*libcrypto*' -o -name '*libssl*')" \
-    && if [ -n "$forbidden" ]; then echo "Forbidden files in rootfs: $forbidden" >&2; exit 1; fi \
-    && printf 'root:x:0:\nkira:x:10001:\n' > /rootfs/etc/group \
-    && printf 'root:x:0:0:root:/root:/bin/sh\nkira:x:10001:10001:Kira:/app:/sbin/nologin\n' > /rootfs/etc/passwd \
-    && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
-    && printf '#!/bin/sh\nset -eu\nunset JAVA_TOOL_OPTIONS\nout="-"\nurl=""\nwhile [ "$#" -gt 0 ]; do\n  case "$1" in\n    -q|--quiet) shift ;;\n    -O) out="$2"; shift 2 ;;\n    -O*) out="${1#-O}"; shift ;;\n    http://*|https://*) url="$1"; shift ;;\n    *) shift ;;\n  esac\ndone\nexec /opt/java/openjdk/bin/java -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -Xmx32m -cp /app/probe HttpProbe "$out" "$url"\n' > /rootfs/usr/local/bin/wget \
-    && chmod 0755 /rootfs/usr/local/bin/wget /rootfs/bin/sh /rootfs/usr/bin/chown /rootfs/usr/bin/chmod /rootfs/usr/bin/sleep \
-    && chmod 1777 /rootfs/tmp \
-    && chown -R 10001:10001 /rootfs/var/lib/kira /rootfs/app
+
+gcc -O2 -s -o /rootfs/usr/bin/sleep /tmp/miniutils/sleep.c
+gcc -O2 -s -o /rootfs/usr/bin/chmod /tmp/miniutils/chmod.c
+gcc -O2 -s -o /rootfs/usr/bin/chown /tmp/miniutils/chown.c
+rm -rf /tmp/miniutils
+
+cp -a /opt/java/openjdk /rootfs/opt/java/openjdk
+cp -a /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt
+cp -a /usr/share/zoneinfo /rootfs/usr/share/zoneinfo
+cp -L "$(which dash)" /rootfs/bin/sh
+
+copy_deps() {
+  ldd "$1" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | sort -u | while read -r lib; do
+    [ -e "$lib" ] || continue
+    dest="/rootfs$lib"
+    if [ ! -e "$dest" ]; then
+      mkdir -p "$(dirname "$dest")"
+      cp -L "$lib" "$dest"
+    fi
+  done
+}
+
+copy_deps /rootfs/bin/sh
+for bin in chown chmod sleep; do copy_deps "/rootfs/usr/bin/$bin"; done
+copy_deps /rootfs/opt/java/openjdk/bin/java
+find /rootfs/opt/java/openjdk/lib -maxdepth 2 -name '*.so' | while read -r so; do copy_deps "$so"; done
+
+forbidden="$(find /rootfs -name '*busybox*' -o -name '*libcrypto*' -o -name '*libssl*')"
+if [ -n "$forbidden" ]; then
+  echo "Forbidden files in rootfs: $forbidden" >&2
+  exit 1
+fi
+
+printf 'root:x:0:\nkira:x:10001:\n' > /rootfs/etc/group
+printf 'root:x:0:0:root:/root:/bin/sh\nkira:x:10001:10001:Kira:/app:/sbin/nologin\n' > /rootfs/etc/passwd
+printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf
+
+cat <<'WGET' > /rootfs/usr/local/bin/wget
+#!/bin/sh
+set -eu
+unset JAVA_TOOL_OPTIONS
+out="-"
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -q|--quiet) shift ;;
+    -O) out="$2"; shift 2 ;;
+    -O*) out="${1#-O}"; shift ;;
+    http://*|https://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+exec /opt/java/openjdk/bin/java -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -Xmx32m -cp /app/probe HttpProbe "$out" "$url"
+WGET
+
+chmod 0755 /rootfs/usr/local/bin/wget /rootfs/bin/sh /rootfs/usr/bin/chown /rootfs/usr/bin/chmod /rootfs/usr/bin/sleep
+chmod 1777 /rootfs/tmp
+chown -R 10001:10001 /rootfs/var/lib/kira /rootfs/app
+SCRIPT
 
 FROM scratch AS runtime
 ARG VERSION=1.0.0
