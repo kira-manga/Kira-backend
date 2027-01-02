@@ -136,6 +136,7 @@ class ClientCatalogQueryService(
                     val loaded = repo.findByTierAndRevision(engineTier, pointer) ?: repo.findLatestForTier(engineTier)
                     when {
                         loaded == null -> ResolvedTierManifest.Missing
+
                         else -> {
                             val alreadyVerified = cachedVerifiedTierByKey(loaded)
                             if (alreadyVerified != null) {

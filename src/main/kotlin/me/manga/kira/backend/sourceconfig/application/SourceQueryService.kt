@@ -49,8 +49,10 @@ class SourceQueryService(private val publishedDocuments: PublishedDocumentReposi
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-    fun onCatalogPublished(event: CatalogPublishedEvent) = synchronized(cacheLock) {
-        parsedByRevision.remove(event.revision)
+    fun onCatalogPublished(event: CatalogPublishedEvent) {
+        synchronized(cacheLock) {
+            parsedByRevision.remove(event.revision)
+        }
     }
 
     /**

@@ -78,10 +78,7 @@ class SourceCatalogV3Controller(
     }
 
     @GetMapping("/open-repository.json")
-    fun openRepository(
-        @RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?,
-        response: HttpServletResponse,
-    ) {
+    fun openRepository(@RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?, response: HttpServletResponse) {
         val projection = openRepositoryProjectionService.latest() ?: throw NoPublishedDocumentException()
         response.setHeader(HttpHeaders.ETAG, "\"${projection.checksum}\"")
         response.setHeader(HttpHeaders.CACHE_CONTROL, DocumentResponseWriter.CACHE_CONTROL_VALUE)

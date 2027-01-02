@@ -214,12 +214,8 @@ class InstallationAuthService(
         val scopeId = rawScopeId.takeIf(ComplaintTextRules::isValidScopeId)?.let(UUID::fromString) ?: unauthorized()
         val rawVersion = jwt.claims[CLAIM_CREDENTIAL_VERSION] as? String ?: unauthorized()
         val record = transactions.execute { installations.findById(installationId) } ?: unauthorized()
-        if (
-            record.status != InstallationStatus.ACTIVE ||
-            record.dataScopeId != scopeId ||
-            record.credentialVersion < 0 ||
-            rawVersion != record.credentialVersion.toString()
-        ) {
+        val versionValid = record.credentialVersion >= 0 && rawVersion == record.credentialVersion.toString()
+        if (record.status != InstallationStatus.ACTIVE || record.dataScopeId != scopeId || !versionValid) {
             unauthorized()
         }
         return AuthenticatedInstallation(record.installationId, record.dataScopeId, record.credentialVersion, record.platform)

@@ -829,8 +829,5 @@ private data class PreparedPublish(
     val validation: ValidationResult,
 ) : PreparedMutation
 
-private data class PreparedLifecycle(
-    override val head: SourceConfigHead,
-    val action: LifecycleAction,
-    val resultingStatus: SourceLifecycleStatus,
-) : PreparedMutation
+private data class PreparedLifecycle(override val head: SourceConfigHead, val action: LifecycleAction, val resultingStatus: SourceLifecycleStatus) :
+    PreparedMutation
